@@ -1658,6 +1658,140 @@ tgt_sp = wheel_load_transfer(p_sp, (5000.0, 2000.0, 0.0), (1, 0, 0), (0, 1, 0), 
 check("Spine eccentric transfer creates torsional moment Mx = -2000 kN*mm",
       sum(v[3] for _nt, v in tgt_sp.nodal_loads), -2000.0, 1e-6)
 
+# ---- Phase 1/2/4 regression & advanced meshing tests -----------------------
+print("== advanced meshing, extrude & composite bridge checks ==")
+from app import meshing, opsgen, wizards  # noqa: E402
+from app.model import LoadCase, LoadCombination, Vehicle, LiveLoadCase, LiveLoadSubCase  # noqa: E402
+
+# 1. auto_order_brick_nodes produces positive signed volume regardless of permutation
+p_brk = default_project()
+p_brk.nodes.clear(); p_brk.elements.clear()
+coords8 = [
+    (0, 0, 0), (1000, 0, 0), (1000, 1000, 0), (0, 1000, 0),
+    (0, 0, 1000), (1000, 0, 1000), (1000, 1000, 1000), (0, 1000, 1000),
+]
+for idx, (x, y, z) in enumerate(coords8, start=1):
+    p_brk.nodes[idx] = Node(idx, float(x), float(y), float(z))
+scrambled = [6, 1, 7, 3, 5, 2, 8, 4]
+ordered = meshing.auto_order_brick_nodes(p_brk, scrambled)
+vol_brk = p_brk.element_signed_volume(Element(1, "brick", ordered, 1, 1))
+check("auto_order_brick_nodes positive volume", vol_brk, 1e9, 1e3)
+
+# 2. delaunay_tri & auto_quad with circular hole
+p_m = default_project()
+p_m.nodes.clear(); p_m.elements.clear()
+outer = [(0.0, 0.0, 0.0), (4000.0, 0.0, 0.0), (4000.0, 4000.0, 0.0), (0.0, 4000.0, 0.0)]
+hole = meshing.circle_polygon((2000.0, 2000.0, 0.0), 600.0, n_seg=12, plane="xy")
+_, e_tri = meshing.generate_shell_mesh(p_m, outer, method="delaunay_tri", mesh_size=800.0, holes=[hole])
+check("delaunay_tri with hole generates triangles", 1 if len(e_tri) >= 8 else 0, 1, 0)
+p_q = default_project()
+p_q.nodes.clear(); p_q.elements.clear()
+_, e_quad = meshing.generate_shell_mesh(p_q, outer, method="auto_quad", mesh_size=900.0, holes=[hole])
+check("auto_quad with hole generates all-quads",
+      1 if (e_quad and all(len(p_q.elements[t].nodes) == 4 for t in e_quad)) else 0, 1, 0)
+
+# 3. coons_patch + sweep_shells_to_solids + extrude_entities + check_mesh_quality
+p_c = default_project()
+p_c.nodes.clear(); p_c.elements.clear()
+_, e_cp = meshing.generate_shell_mesh(
+    p_c, outer, method="coons_patch", nx=3, ny=3,
+    mid_edges=[(2000.0, -250.0, 0.0), None, None, None], bias_x=1.5)
+check("coons_patch creates 9 ShellDKGQ quads", len(e_cp), 9, 0)
+_, e_sw = meshing.sweep_shells_to_solids(p_c, e_cp, dz=1000.0, n_layers=2, solid_kind="brick")
+check("sweep_shells_to_solids creates 18 bricks", len(e_sw), 18, 0)
+mq = meshing.check_mesh_quality(p_c)
+check("check_mesh_quality reports zero inverted solids", len(mq["inverted_solids"]), 0, 0)
+
+p_ex = default_project()
+p_ex.nodes.clear(); p_ex.elements.clear()
+p_ex.nodes[1] = Node(1, 0.0, 0.0, 0.0)
+_, e_n2l = meshing.extrude_entities(p_ex, mode="node_to_line", node_tags=[1], dx=0.0, dy=0.0, dz=1000.0, n_steps=3)
+check("extrude_entities node_to_line creates 3 lines", len(e_n2l), 3, 0)
+
+# 4. Composite ShellDKGQ bridge wizard with skew, crest/sag, auto lanes, combos
+p_br = default_project()
+p_br.nodes.clear(); p_br.elements.clear()
+p_br.lanes.clear(); p_br.live_load_cases.clear(); p_br.vehicles.clear(); p_br.combos.clear()
+wizards.generate(p_br, {
+    "kind": "bridge", "mat": 2, "spans": 2, "span_length": 15000.0,
+    "width": 9000.0, "girders": 4, "cross_spacing": 5000.0,
+    "girder_sec": 2, "cross_sec": 2, "skew_deg": 15.0,
+    "crest_sag_mm": 300.0, "overhang_mm": 500.0,
+    "include_deck": True, "deck_thickness": 225.0,
+    "auto_live_load": True, "num_lanes": 2, "vehicle_preset": "CL-625",
+    "generate_combos": True,
+})
+n_sh = sum(1 for e in p_br.elements.values() if e.kind == "shell" and e.shell_type == "ShellDKGQ")
+check("composite bridge wizard creates ShellDKGQ deck", 1 if n_sh > 0 else 0, 1, 0)
+check("composite bridge wizard creates 2 lanes", len(p_br.lanes), 2, 0)
+check("composite bridge wizard creates S6-19 combos", 1 if len(p_br.combos) >= 5 else 0, 1, 0)
+
+# 5. ShellMITC4 shear-locking warning vs ShellDKGQ clean check
+p_sl = default_project()
+p_sl.nodes.clear(); p_sl.elements.clear()
+p_sl.nodes[1] = Node(1, 0.0, 0.0, 0.0, [True] * 6)
+p_sl.nodes[2] = Node(2, 4000.0, 0.0, 0.0, [False, False, True, False, False, False])
+p_sl.nodes[3] = Node(3, 4000.0, 2000.0, 0.0, [False, False, True, False, False, False])
+p_sl.nodes[4] = Node(4, 0.0, 2000.0, 0.0, [True] * 6)
+p_sl.elements[1] = Element(1, "beam", [1, 2], 1, 1)
+p_sl.elements[2] = Element(2, "shell", [1, 2, 3, 4], 1, 1, thickness=200.0, shell_type="ShellMITC4")
+_errs_sl, _warns_sl = opsgen.check_model(p_sl)
+check("check_model warns on ShellMITC4 + beam shear locking",
+      1 if any("ShellMITC4" in w for w in _warns_sl) else 0, 1, 0)
+
+# 6. static_steps subdivision runs cleanly
+p_st = default_project()
+p_st.nodes[1] = Node(1, 0.0, 0.0, 0.0, [True] * 6)
+p_st.nodes[2] = Node(2, 4000.0, 0.0, 0.0)
+p_st.elements[1] = Element(1, "beam", [1, 2], 1, 1)
+p_st.nodal_loads = [NodalLoad(1, 2, "DL", [0.0, 0.0, -10.0, 0.0, 0.0, 0.0])]
+p_st.settings["static_steps"] = 5.0
+res_st = opsgen.run_static(p_st, "DL")
+check("static_steps=5 completes with positive displacement", 1 if res_st.max_disp > 0 else 0, 1, 0)
+
+# 7. DL + LL Max combination solving from cached/mocked results
+p_cb = default_project()
+p_cb.nodes[1] = Node(1, 0.0, 0.0, 0.0, [True] * 6)
+p_cb.nodes[2] = Node(2, 4000.0, 0.0, 0.0)
+p_cb.elements[1] = Element(1, "beam", [1, 2], 1, 1)
+p_cb.nodal_loads = [NodalLoad(1, 2, "DL", [0.0, 0.0, -10.0, 0.0, 0.0, 0.0])]
+p_cb.cases["LL Max"] = LoadCase("LL Max", "Live")
+p_cb.combos["ULS_TEST"] = LoadCombination("ULS_TEST", [("DL", 1.2), ("LL Max", 1.7)])
+r_dl = opsgen.run_static(p_cb, "DL")
+r_ll_max = opsgen.StaticResults(
+    scenario="LL Max",
+    displacements={n: [v * 2.0 for v in row] for n, row in r_dl.displacements.items()},
+    reactions={n: [v * 2.0 for v in row] for n, row in r_dl.reactions.items()},
+    element_forces={e: [v * 2.0 for v in row] for e, row in r_dl.element_forces.items()},
+    element_kind=dict(r_dl.element_kind),
+    max_disp=r_dl.max_disp * 2.0,
+)
+res_cb = opsgen.run_static(p_cb, "ULS_TEST", static_cache={"DL": r_dl, "LL Max": r_ll_max})
+check("DL + LL Max combo scales displacements by 1.2+1.7*2=4.6",
+      res_cb.max_disp, r_dl.max_disp * 4.6, max(1e-6, r_dl.max_disp * 1e-4))
+
+# 8. Lane offset asymmetry in analyze_3d_moving_load
+p_as = default_project()
+p_as.nodes.clear(); p_as.elements.clear()
+p_as.lanes.clear(); p_as.vehicles.clear(); p_as.live_load_cases.clear()
+wizards.generate(p_as, {
+    "kind": "bridge", "mat": 2, "spans": 1, "span_length": 12000.0,
+    "width": 6000.0, "girders": 2, "cross_spacing": 4000.0,
+    "girder_sec": 2, "cross_sec": 2,
+})
+p_as.vehicles[1] = Vehicle(1, "CL-625", "CL-625", [(a.load, a.spacing) for a in preset_axles("CL-625")])
+p_as.lanes[1] = Lane(1, "Left", (0.0, 3000.0, 0.0), (12000.0, 3000.0, 0.0),
+                     offset=2000.0, width=3000.0, distribution_mode="lever_rule")
+ll_case = LiveLoadCase("LL_ASYM", vehicle_tag=1, lane_tag=1,
+                       subcases=[LiveLoadSubCase(1, [1], 1.0, 1, 1)],
+                       load_mode="truck", sweep_increment=2.0)
+res_as = analyze_3d_moving_load(p_as, ll_case)
+g0_el = next(t for t, e in p_as.elements.items() if abs(p_as.nodes[e.nodes[0]].y - 0.0) < 1 and abs(p_as.nodes[e.nodes[1]].y - 0.0) < 1)
+g1_el = next(t for t, e in p_as.elements.items() if abs(p_as.nodes[e.nodes[0]].y - 6000.0) < 1 and abs(p_as.nodes[e.nodes[1]].y - 6000.0) < 1)
+m0 = max(abs(x) for x in res_as.element_max[g0_el]["My"])
+m1 = max(abs(x) for x in res_as.element_max[g1_el]["My"])
+check("lane.offset shifts more moment to closer girder (G1 > G0)", 1 if m1 > m0 else 0, 1, 0)
+
 print()
 if FAILS:
     print("FAILURES:", FAILS)

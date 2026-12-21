@@ -609,52 +609,10 @@ def run_csa_s6_19_timber_check(
 
     cache = static_cache if static_cache is not None else {}
     linear = _is_linear_project(project)
-    solver_mode = "linear_superposition" if linear else "direct"
-
-    combo_forces: Dict[str, Dict[int, List[float]]] = {}
-    if linear:
-        combo_factors: Dict[str, List[Tuple[str, float]]] = {}
-        needed_cases: List[str] = []
-        seen_cases: set[str] = set()
-        for cname in combos:
-            facs = opsgen._scenario_factors(project, cname)
-            combo_factors[cname] = facs
-            for case_name, fac in facs:
-                if abs(fac) > 1e-12 and case_name not in seen_cases:
-                    seen_cases.add(case_name)
-                    needed_cases.append(case_name)
-        total_steps = max(len(needed_cases), 1)
-        for idx, case_name in enumerate(needed_cases, start=1):
-            if progress:
-                progress(idx, total_steps, f"Solving basic load case '{case_name}' ({idx}/{total_steps})…")
-            if case_name not in cache:
-                cache[case_name] = opsgen.run_static(project, case_name)
-        for cname in combos:
-            facs = combo_factors[cname]
-            ef_map: Dict[int, List[float]] = {}
-            for tag in checked_tags:
-                acc: Optional[List[float]] = None
-                for case_name, fac in facs:
-                    if abs(fac) <= 1e-12:
-                        continue
-                    vec = cache[case_name].element_forces.get(tag)
-                    if not vec:
-                        continue
-                    if acc is None:
-                        acc = [fac * float(v) for v in vec]
-                    else:
-                        for i in range(min(len(acc), len(vec))):
-                            acc[i] += fac * float(vec[i])
-                ef_map[tag] = acc or []
-            combo_forces[cname] = ef_map
-    else:
-        total_steps = len(combos)
-        for idx, cname in enumerate(combos, start=1):
-            if progress:
-                progress(idx, total_steps, f"Solving '{cname}' ({idx}/{total_steps})…")
-            res = cache.get(cname) or opsgen.run_static(project, cname)
-            cache[cname] = res
-            combo_forces[cname] = {tag: res.element_forces.get(tag, []) for tag in checked_tags}
+    combo_forces, solver_mode = opsgen.resolve_combo_forces(
+        project, combos, checked_tags, static_cache=cache,
+        linear=linear, progress=progress,
+    )
 
     bays = detect_unbraced_bays(project)
     combo_loads = {cname: beamdiagram.beam_load_records(project, cname) for cname in combos}

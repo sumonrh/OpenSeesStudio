@@ -570,6 +570,55 @@ async def main():
             check("exported governing moving-load static case runs in OpenSees",
                   r_st_gov["max_disp_mm"] > 0.0)
 
+            # ---- Phase 6 new MCP parity checks ----
+            r_ml_res = await call("get_moving_load_results", {"component": "My", "top_n": 5})
+            check("get_moving_load_results returns envelopes",
+                  r_ml_res["ok"] is True and len(r_ml_res["rows"]) >= 1)
+            r_ll_list = await call("list_live_load_cases")
+            check("list_live_load_cases lists MCP_3D_LL",
+                  any(c["name"] == "MCP_3D_LL" for c in r_ll_list))
+            r_cb = await call("generate_bridge_s6_19_combos")
+            check("generate_bridge_s6_19_combos creates combos",
+                  r_cb["ok"] is True and r_cb["count"] >= 5)
+            r_mq = await call("check_mesh_quality")
+            check("check_mesh_quality returns diagnostics", r_mq["ok"] is True)
+
+            await call("project_new", {"title": "MCP Parity Test"})
+            r_aq = await call("mesh_shell", {
+                "origin": [0, 0, 0], "width": 4000, "height": 4000,
+                "method": "auto_quad", "mesh_size": 1000,
+                "holes": [[[1500, 1500, 0], [2500, 1500, 0], [2500, 2500, 0], [1500, 2500, 0]]],
+            })
+            check("mesh_shell auto_quad with hole",
+                  r_aq["ok"] is True and r_aq["shell_type"] == "ShellDKGQ" and len(r_aq["created_elements"]) > 0)
+            r_sw = await call("mesh_solid", {
+                "method": "sweep", "source_shells": r_aq["created_elements"][:2],
+                "dz": 1000, "nz": 2, "solid_kind": "brick",
+            })
+            check("mesh_solid sweep creates bricks",
+                  r_sw["ok"] is True and len(r_sw["created_elements"]) == 4)
+            r_pt = await call("mesh_solid", {
+                "method": "poly_tet",
+                "polygon": [[6000, 0, 0], [9000, 0, 0], [9000, 3000, 0], [6000, 3000, 0]],
+                "mesh_size": 1500, "dz": 1000, "nz": 1,
+            })
+            check("mesh_solid poly_tet creates tets",
+                  r_pt["ok"] is True and len(r_pt["created_elements"]) > 0)
+            r_ex = await call("extrude_entities", {
+                "mode": "node_to_line", "node_tags": [1], "dx": 0, "dy": 0, "dz": 1000, "n_steps": 2,
+            })
+            check("extrude_entities node_to_line",
+                  r_ex["ok"] is True and len(r_ex["created_elements"]) == 2)
+            r_br = await call("generate_bridge", {
+                "spans": 1, "span_length": 12000, "width": 6000, "girders": 3,
+                "include_deck": True, "auto_live_load": True, "num_lanes": 2,
+                "generate_combos": True,
+            })
+            check("generate_bridge composite deck + auto lanes + combos",
+                  r_br["ok"] is True and r_br["elements"] > 10)
+            r_dl_cb = await call("delete_live_load_case", {"name": "LL_CSA"})
+            check("delete_live_load_case removes LL_CSA", r_dl_cb["ok"] is True)
+
             print()
             if FAILS:
                 print("FAILURES:", FAILS)

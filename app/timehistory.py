@@ -62,10 +62,11 @@ class TimeHistoryPlot(QWidget):
             return [], []
         times = list(self.results.time)
         n = min(len(times), len(rows))
+        is_rot = (self.dof >= 4)
         values = []
         for i in range(n):
             component = rows[i][self.dof - 1] if len(rows[i]) >= self.dof else 0.0
-            values.append(UNITS.length(component))
+            values.append(float(component) if is_rot else UNITS.length(component))
         return times[:n], values
 
     def paintEvent(self, _event) -> None:
@@ -339,14 +340,16 @@ class TimeHistoryResultsDialog(QDialog):
         peak = max((abs(row[dof - 1]) for row in rows if len(row) >= dof),
                    default=0.0)
         suffix = "" if quantity == "disp" else "/s" if quantity == "vel" else "/s²"
+        base_unit = "rad" if dof >= 4 else UNITS.length_unit
         label = {"disp": "displacement", "vel": "velocity",
                  "accel": "acceleration"}[quantity]
+        peak_disp = float(peak) if dof >= 4 else UNITS.length(peak)
         self.axis_note.setText(
             f"Node {node}, {_DOFS[dof - 1]} — {label} "
-            f"({UNITS.length_unit}{suffix})")
+            f"({base_unit}{suffix})")
         self.peak.setText(
             f"Peak |{_DOFS[dof - 1]}| at node {node}: "
-            f"{fmt(UNITS.length(peak), 4)} {UNITS.length_unit}{suffix} ({label})")
+            f"{fmt(peak_disp, 4)} {base_unit}{suffix} ({label})")
 
     def _export(self) -> None:
         node = int(self.node.currentData() or 0)
@@ -359,10 +362,15 @@ class TimeHistoryResultsDialog(QDialog):
             return
         rows = self.results.history(node, quantity)
         suffix = "" if quantity == "disp" else "/s" if quantity == "vel" else "/s²"
+        is_rot = (dof >= 4)
+        base_unit = "rad" if is_rot else UNITS.length_unit
         with open(path, "w", newline="", encoding="utf-8") as fh:
             writer = csv.writer(fh)
             writer.writerow(["time_s",
-                             f"{_DOFS[dof - 1]} ({UNITS.length_unit}{suffix})"])
+                             f"{_DOFS[dof - 1]} ({base_unit}{suffix})"])
             for time_value, row in zip(self.results.time, rows):
-                writer.writerow([time_value,
-                                 row[dof - 1] if len(row) >= dof else ""])
+                if len(row) >= dof:
+                    val = float(row[dof - 1]) if is_rot else UNITS.length(row[dof - 1])
+                    writer.writerow([time_value, val])
+                else:
+                    writer.writerow([time_value, ""])

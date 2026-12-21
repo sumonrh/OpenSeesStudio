@@ -250,6 +250,21 @@ class Lane:
                 return (pt, t_vec, n_lat, n_up)
         return (pts[-1], *frames[-1])
 
+    def shifted_sample_at_station(
+        self, s_mm: float
+    ) -> Tuple[Tuple[float, float, float],
+               Tuple[float, float, float],
+               Tuple[float, float, float],
+               Tuple[float, float, float]]:
+        """Interpolate ``(shifted_pt_xyz, T, N_lat, N_up)`` at 3D arc length ``s_mm``."""
+        pt, t_vec, n_lat, n_up = self.sample_at_station(s_mm)
+        shift = float(self.offset or 0.0)
+        if abs(shift) > 1e-12:
+            pt = (pt[0] + n_lat[0] * shift,
+                  pt[1] + n_lat[1] * shift,
+                  pt[2] + n_lat[2] * shift)
+        return (pt, t_vec, n_lat, n_up)
+
     def point_at_station(self, s_mm: float, lateral: Optional[float] = None,
                          lift_mm: float = 0.0) -> Tuple[float, float, float]:
         shift = self.offset if lateral is None else float(lateral)
@@ -1534,7 +1549,7 @@ class Project:
                         self.next_load(), new_tags[idx], load.case, "point",
                         load.direction, load.value, load.value2, local, False))
                     continue
-                trapezoid = bool(load.trapezoid and abs(load.value2) > 0)
+                trapezoid = bool(load.trapezoid)
                 for i, new_tag in enumerate(new_tags):
                     start = load.value
                     end = load.value2

@@ -33,10 +33,10 @@ LoadRecord = Tuple
 
 
 def _add_uniform(records: Dict[int, List[LoadRecord]], tag: int,
-                 wy: float, wz: float) -> None:
-    if abs(wy) < 1e-15 and abs(wz) < 1e-15:
+                 wy: float, wz: float, wx: float = 0.0) -> None:
+    if abs(wy) < 1e-15 and abs(wz) < 1e-15 and abs(wx) < 1e-15:
         return
-    records.setdefault(tag, []).append(("uniform", wy, wz))
+    records.setdefault(tag, []).append(("uniform", wy, wz, wx))
 
 
 def beam_load_records(project: Project,
@@ -54,68 +54,75 @@ def beam_load_records(project: Project,
             if load.case != case:
                 continue
             e = project.elements.get(load.elem)
-            if e is None or e.kind != "beam" or len(e.nodes) < 2:
+            if e is None or e.kind not in ("beam", "force_beam", "disp_beam") or len(e.nodes) < 2:
                 continue
             if load.kind == "point":
-                py, pz, _px = _local_components(
+                py, pz, px = _local_components(
                     project, e, load.direction, load.value, load.value2, False)
                 a = min(max(float(load.position), 1e-4), 1.0 - 1e-4)
-                if abs(py * factor) > 1e-15 or abs(pz * factor) > 1e-15:
+                if (abs(py * factor) > 1e-15 or abs(pz * factor) > 1e-15
+                        or abs(px * factor) > 1e-15):
                     records.setdefault(e.tag, []).append(
-                        ("point", py * factor, pz * factor, a))
+                        ("point", py * factor, pz * factor, a, px * factor))
                 continue
 
-            w1y, w1z, _ = _local_components(
+            w1y, w1z, w1x = _local_components(
                 project, e, load.direction, load.value, load.value2, False)
-            if load.trapezoid and abs(load.value2) > 0:
+            if load.trapezoid:
                 # The solver represents a trapezoid by 11 point loads.  Use
                 # exactly the same approximation so diagrams close at the j end.
-                w2y, w2z, _ = _local_components(
+                w2y, w2z, w2x = _local_components(
                     project, e, load.direction, load.value2, load.value2, False)
+                length = project.element_length(e)
                 n = 11
-                seg = 1.0 / n
+                seg = length / n
                 for i in range(n):
                     x = (i + 0.5) / n
                     wy = (w1y + (w2y - w1y) * x) * factor
                     wz = (w1z + (w2z - w1z) * x) * factor
-                    if abs(wy) > 1e-15 or abs(wz) > 1e-15:
+                    wx = (w1x + (w2x - w1x) * x) * factor
+                    if abs(wy) > 1e-15 or abs(wz) > 1e-15 or abs(wx) > 1e-15:
                         records.setdefault(e.tag, []).append(
-                            ("point", wy * seg, wz * seg, x))
+                            ("point", wy * seg, wz * seg, x, wx * seg))
             else:
-                _add_uniform(records, e.tag, w1y * factor, w1z * factor)
+                _add_uniform(records, e.tag, w1y * factor, w1z * factor, w1x * factor)
 
         # ---- self weight ---------------------------------------------
         sw = project.self_weight.get(case, 0.0)
         if abs(sw) < 1e-15:
             continue
         for e in project.elements.values():
-            if e.kind != "beam" or len(e.nodes) < 2:
+            if e.kind not in ("beam", "force_beam", "disp_beam") or len(e.nodes) < 2:
                 continue
             mat = project.material_of(e)
             if mat.rho <= 0:
                 continue
             sec = _ensure_section(project.section_of(e))
             w_unit = mat.rho * G_ACC * 1e-3 * sw * factor
-            wy, wz, _ = _project_vec(project, e, (0.0, 0.0, -w_unit * sec.A))
-            _add_uniform(records, e.tag, wy, wz)
+            wy, wz, wx = _project_vec(project, e, (0.0, 0.0, -w_unit * sec.A))
+            _add_uniform(records, e.tag, wy, wz, wx)
 
     return records
 
 
 def _station_value(comp: str, x: float, force: Sequence[float],
-                   uniform: Tuple[float, float],
-                   points: List[Tuple[float, float, float]],
+                   uniform: Tuple[float, ...],
+                   points: List[Tuple[float, ...]],
                    length: float) -> float:
     """Internal force at fraction *x* of the element length."""
+    qy = uniform[0] if len(uniform) > 0 else 0.0
+    qz = uniform[1] if len(uniform) > 1 else 0.0
+    qx = uniform[2] if len(uniform) > 2 else 0.0
+    xm = x * length
+
     if comp == "Fx":
-        return -force[0]
+        px = sum(p[3] for p in points if len(p) > 3 and p[2] <= x + 1e-12)
+        return -force[0] - qx * xm - px
     if comp == "Mx":
         return -force[3]
 
-    qy, qz = uniform
     py = sum(p[0] for p in points if p[2] <= x + 1e-12)
     pz = sum(p[1] for p in points if p[2] <= x + 1e-12)
-    xm = x * length
 
     if comp == "Vy":
         return -force[1] - qy * xm - py
@@ -123,15 +130,15 @@ def _station_value(comp: str, x: float, force: Sequence[float],
         return -force[2] - qz * xm - pz
     if comp == "Mz":
         m = -force[5] + force[1] * xm + 0.5 * qy * xm * xm
-        for p_y, _p_z, a in points:
-            if a <= x + 1e-12:
-                m += p_y * (xm - a * length)
+        for p in points:
+            if p[2] <= x + 1e-12:
+                m += p[0] * (xm - p[2] * length)
         return m
     if comp == "My":
         m = force[4] + force[2] * xm + 0.5 * qz * xm * xm
-        for _p_y, p_z, a in points:
-            if a <= x + 1e-12:
-                m += p_z * (xm - a * length)
+        for p in points:
+            if p[2] <= x + 1e-12:
+                m += p[1] * (xm - p[2] * length)
         return m
     return 0.0
 
@@ -144,10 +151,12 @@ def diagram_series(project: Project, res, element: Element, scenario: str,
     Point loads are represented by closely spaced stations on either side so
     the shear diagram shows its jump discontinuously.
     """
-    if component not in COMPONENTS or element.kind not in ("beam", "truss"):
+    if component not in COMPONENTS or element.kind not in (
+        "beam", "force_beam", "disp_beam", "truss", "cable"
+    ):
         return []
     force = res.element_forces.get(element.tag) or []
-    if element.kind == "truss":
+    if element.kind in ("truss", "cable"):
         if component != "Fx" or not force:
             return []
         return [(0.0, float(force[0])), (1.0, float(force[0]))]
@@ -160,15 +169,21 @@ def diagram_series(project: Project, res, element: Element, scenario: str,
 
     if loads is None:
         loads = beam_load_records(project, scenario).get(element.tag, [])
-    uniform = (sum(r[1] for r in loads if r[0] == "uniform"),
-               sum(r[2] for r in loads if r[0] == "uniform"))
-    points = [(r[1], r[2], r[3]) for r in loads if r[0] == "point"]
+    uniform = (
+        sum(r[1] for r in loads if r[0] == "uniform"),
+        sum(r[2] for r in loads if r[0] == "uniform"),
+        sum((r[3] if len(r) > 3 else 0.0) for r in loads if r[0] == "uniform"),
+    )
+    points = [
+        (r[1], r[2], r[3], (r[4] if len(r) > 4 else 0.0))
+        for r in loads if r[0] == "point"
+    ]
 
     xs = {0.0, 1.0}
     count = max(int(samples), 2)
     for i in range(1, count - 1):
         xs.add(i / (count - 1))
-    for _py, _pz, a in points:
+    for _py, _pz, a, _px in points:
         a = min(max(a, 1e-6), 1.0 - 1e-6)
         xs.add(max(0.0, a - 1e-7))
         xs.add(min(1.0, a + 1e-7))

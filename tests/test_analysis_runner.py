@@ -99,9 +99,11 @@ def main():
     from app.model import Lane, LiveLoadCase, LiveLoadSubCase, default_vehicles
     p = base_project()
     p.nodes[2].support = [False, True, True, False, False, False]
+    p.subdivide_elements([1], 2)
     p.vehicles = default_vehicles()
-    p.lanes[1] = Lane(1, "Lane 1", (0.0, 0.0, 0.0), (4000.0, 0.0, 0.0),
-                      points=[(0.0, 0.0, 0.0), (4000.0, 0.0, 0.0)], element_tags=[1])
+    p.lanes[1] = Lane(1, "Lane 1", (0.0, 0.0, 0.0), (3000.0, 0.0, 0.0),
+                      points=[(0.0, 0.0, 0.0), (3000.0, 0.0, 0.0)],
+                      element_tags=sorted(p.elements))
     p.live_load_cases["LL_Run"] = LiveLoadCase(
         "LL_Run", 1, 1, subcases=[LiveLoadSubCase(1, [1], 1.0, 1, 1)],
         sweep_increment=0.5,
@@ -113,7 +115,7 @@ def main():
         print("FAIL moving-load child run:", outcome.get("error", "timeout"))
     else:
         print("PASS moving-load child run:", result.case_name, result.max_disp)
-        if not (result.max_disp > 0.0 and 1 in result.element_max):
+        if not (result.max_disp > 0.0 and len(result.element_max) >= 2):
             failures.append("moving-load result")
 
     if failures:

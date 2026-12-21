@@ -5,7 +5,7 @@ from __future__ import annotations
 from typing import Optional
 
 from PySide6.QtCore import QPointF, QRectF, Qt
-from PySide6.QtGui import (QBrush, QColor, QFont, QPainter, QPen, QPixmap,
+from PySide6.QtGui import (QBrush, QColor, QFont, QGuiApplication, QPainter, QPen, QPixmap,
                            QPolygonF)
 from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout,
                                QHeaderView, QLabel, QPushButton, QTableWidget,
@@ -207,7 +207,13 @@ class HysteresisDialog(QDialog):
             self.params["damage1"] = self.params["damage"]
         self.E = float(initial_stiffness or 200.0)
         self.setWindowTitle(self.spec.label)
-        self.resize(860, 900)
+        scr = QGuiApplication.primaryScreen()
+        if scr is not None:
+            avail = scr.availableGeometry()
+            self.resize(min(860, max(560, avail.width() - 60)),
+                        min(900, max(480, avail.height() - 60)))
+        else:
+            self.resize(860, 720)
 
         lay = QVBoxLayout(self)
         title = QLabel(self.spec.label)

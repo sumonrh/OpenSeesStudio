@@ -132,8 +132,11 @@ class ScriptConsoleDialog(QDialog):
 
     def _load_current_model(self) -> None:
         self.language.setCurrentIndex(self.language.findData("tcl"))
+        mm_idx = self.units.findData("mm")
+        if mm_idx >= 0:
+            self.units.setCurrentIndex(mm_idx)
         self.editor.setPlainText(opsgen.export_tcl(self.project))
-        self.output.setPlainText("Current Studio model loaded as Tcl.")
+        self.output.setPlainText("Current Studio model loaded as Tcl (kN, mm).")
 
     def run(self) -> None:
         code = self.editor.toPlainText()

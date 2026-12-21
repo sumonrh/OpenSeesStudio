@@ -41,6 +41,7 @@ from .pushover import PushoverResultsDialog
 from .ribbon import Ribbon
 from .results import ResultsDialog
 from .resultsview import ResultsPanel
+from .moving_load_results_dialog import MovingLoadResultsDialog
 from .response_spectrum import ResponseSpectrumDialog, ResponseSpectrumResultsDialog
 from .steel_design_dialog import ElementDesignReportDialog, SteelDesignDialog
 from .design_dialogs import (
@@ -60,7 +61,7 @@ PROJECT_FILTER = "OpenSees Studio project (*.ospj);;JSON files (*.json);;All fil
 SUPPORT_PRESETS = {
     "fixed": [True] * 6,
     "pinned": [True, True, True, False, False, False],
-    "roller_z": [True, True, False, False, False, False],
+    "roller_z": [False, False, True, False, False, False],
 }
 MAX_SELECTION_RANGE = 10000
 
@@ -386,13 +387,13 @@ class MainWindow(QMainWindow):
         self.a_draw_truss.toggled.connect(self.toggle_draw_truss)
         self.a_draw_shell = self._act(
             "Draw Shell", "draw_shell", self.toggle_draw_shell, "",
-            "Click four corner nodes in the viewport to draw a ShellMITC4 element",
+            "Click corner nodes in the viewport to draw a ShellDKGQ (or selected) element",
             checkable=True)
         self.a_draw_shell.triggered.disconnect()
         self.a_draw_shell.toggled.connect(self.toggle_draw_shell)
         self.a_draw_solid = self._act(
             "Draw Solid", "draw_solid", self.toggle_draw_solid, "",
-            "Click nodes in the viewport to draw an 8-node brick or 4-node tetrahedron",
+            "Draw 3D bricks or tetrahedra by extruding a rectangle, face, 2-point box, or picking nodes",
             checkable=True)
         self.a_draw_solid.triggered.disconnect()
         self.a_draw_solid.toggled.connect(self.toggle_draw_solid)
@@ -425,8 +426,10 @@ class MainWindow(QMainWindow):
             "(block2D, mesh('quad'), mesh('tri'))")
         self.a_mesh_solid = self._act(
             "Mesh Solid", "mesh_solid", self.mesh_solid, "",
-            "Mesh selected solids or generate a 3D solid mesh using OpenSees "
-            "(block3D bricks or conforming tetrahedra)")
+            "Mesh selected solids or generate a 3D solid mesh (bricks, graded tets, or polygon extrusion)")
+        self.a_extrude = self._act(
+            "Extrude", "copy", self.extrude_entities, "",
+            "Extrude or revolve nodes to lines, lines to shells, or shells to solids")
         self.a_intersect = self._act(
             "Intersect", "intersect", self.intersect_elements, "",
             "Find intersection points of selected line elements, create nodes "
@@ -593,6 +596,10 @@ class MainWindow(QMainWindow):
             "RS Results", "results", self.show_response_spectrum_results, "",
             "Show the response-spectrum results")
         self.a_spectrum_results.setEnabled(False)
+        self.a_moving_load_results = self._act(
+            "ML Results", "results", self.show_moving_load_results, "",
+            "Show 3D moving-load element envelopes, reactions, and governing trucks")
+        self.a_moving_load_results.setEnabled(False)
         self.a_clean_view = self._act("Clean View", "clean", self.clean_view, "",
                                       "Hide deformation, loads and labels")
         self.a_extruded = self._act("Extruded", "extruded",
@@ -656,7 +663,7 @@ class MainWindow(QMainWindow):
 
         self.edit_actions = (self.a_nodes, self.a_elements, self.a_draw_element,
                              self.a_draw_truss, self.a_draw_shell, self.a_draw_solid,
-                             self.a_mesh_shell, self.a_mesh_solid,
+                             self.a_mesh_shell, self.a_mesh_solid, self.a_extrude,
                              self.a_wiz_frame2d, self.a_wiz_frame3d,
                              self.a_wiz_truss2d, self.a_wiz_truss3d, self.a_wiz_bridge,
                              self.a_wiz_solid,
@@ -955,6 +962,7 @@ class MainWindow(QMainWindow):
         group.add_large(self.a_mesh_solid)
         group = page.add_group("Modify")
         group.add_large(self.a_copy)
+        group.add_large(self.a_extrude)
         group.add_large(self.a_mirror)
         group.add_large(self.a_intersect)
         group.add_large(self.a_renumber)
@@ -1043,6 +1051,7 @@ class MainWindow(QMainWindow):
         group.add_large(self.a_pushover_results)
         group.add_large(self.a_time_history_results)
         group.add_large(self.a_spectrum_results)
+        group.add_large(self.a_moving_load_results)
         group = page.add_group("Mode shapes")
         group.add_field("Mode", self.mode_combo)
         group.add_large(self.a_animate)
@@ -1796,6 +1805,9 @@ class MainWindow(QMainWindow):
         self.draw_shell_type = QComboBox()
         for key in SHELL_TYPES:
             self.draw_shell_type.addItem(SHELL_LABELS[key], key)
+        _dkgq_idx = self.draw_shell_type.findData("ShellDKGQ")
+        if _dkgq_idx >= 0:
+            self.draw_shell_type.setCurrentIndex(_dkgq_idx)
         self.draw_shell_type.currentIndexChanged.connect(self._draw_shell_type_changed)
         self.draw_thickness_label = QLabel("Thickness")
         self.draw_thickness = dialogs.spin(
@@ -1809,6 +1821,49 @@ class MainWindow(QMainWindow):
                          ("Tetrahedron (4 nodes)", "tet")):
             self.draw_solid_kind.addItem(lbl, key)
         self.draw_solid_kind.currentIndexChanged.connect(self._draw_solid_kind_changed)
+        self.draw_solid_submode_label = QLabel("Draw mode")
+        self.draw_solid_submode = QComboBox()
+        for lbl, key in (("Extrude rectangle (2 clicks)", "extrude_rect"),
+                         ("Extrude face (4 clicks)", "extrude_face"),
+                         ("2-point box (2 clicks)", "box_2pt"),
+                         ("Pick nodes (8 / 4 clicks)", "pick_nodes")):
+            self.draw_solid_submode.addItem(lbl, key)
+        self.draw_solid_submode.currentIndexChanged.connect(self._draw_solid_params_changed)
+        self.draw_ext_dx_label = QLabel("Extrude dX")
+        self.draw_ext_dy_label = QLabel("Extrude dY")
+        self.draw_ext_dz_label = QLabel("Extrude dZ")
+        self.draw_ext_dx = dialogs.spin(
+            0.0, -UNITS.length(1e6), UNITS.length(1e6),
+            UNITS.length_decimals, UNITS.length(250.0), UNITS.length_unit)
+        self.draw_ext_dy = dialogs.spin(
+            0.0, -UNITS.length(1e6), UNITS.length(1e6),
+            UNITS.length_decimals, UNITS.length(250.0), UNITS.length_unit)
+        self.draw_ext_dz = dialogs.spin(
+            UNITS.length(1000.0), -UNITS.length(1e6), UNITS.length(1e6),
+            UNITS.length_decimals, UNITS.length(250.0), UNITS.length_unit)
+        for _w in (self.draw_ext_dx, self.draw_ext_dy, self.draw_ext_dz):
+            _w.valueChanged.connect(self._draw_solid_params_changed)
+        self.draw_ext_div_label = QLabel("Divisions nx/ny/nz")
+        self.draw_ext_div_row = QWidget()
+        _div_lay = QHBoxLayout(self.draw_ext_div_row)
+        _div_lay.setContentsMargins(0, 0, 0, 0)
+        self.draw_ext_nx = QSpinBox(); self.draw_ext_nx.setRange(1, 50); self.draw_ext_nx.setValue(1)
+        self.draw_ext_ny = QSpinBox(); self.draw_ext_ny.setRange(1, 50); self.draw_ext_ny.setValue(1)
+        self.draw_ext_nz = QSpinBox(); self.draw_ext_nz.setRange(1, 50); self.draw_ext_nz.setValue(1)
+        for _sp in (self.draw_ext_nx, self.draw_ext_ny, self.draw_ext_nz):
+            _div_lay.addWidget(_sp)
+        self.draw_grid_snap = QCheckBox("Snap to workplane grid")
+        self.draw_grid_snap.toggled.connect(self._draw_solid_params_changed)
+        self.draw_wp_z_label = QLabel("Workplane Z")
+        self.draw_wp_z = dialogs.spin(
+            0.0, -UNITS.length(1e6), UNITS.length(1e6),
+            UNITS.length_decimals, UNITS.length(500.0), UNITS.length_unit)
+        self.draw_grid_step_label = QLabel("Grid step")
+        self.draw_grid_step = dialogs.spin(
+            UNITS.length(500.0), UNITS.length(1.0), UNITS.length(1e5),
+            UNITS.length_decimals, UNITS.length(100.0), UNITS.length_unit)
+        for _w in (self.draw_wp_z, self.draw_grid_step):
+            _w.valueChanged.connect(self._draw_solid_params_changed)
         self.draw_truss_behavior_label = QLabel("Behaviour")
         self.draw_truss_behavior = QComboBox()
         for lbl, key in (("Tension & compression", ""),
@@ -1826,6 +1881,13 @@ class MainWindow(QMainWindow):
         draw_form.addRow(self.draw_shell_type_label, self.draw_shell_type)
         draw_form.addRow(self.draw_thickness_label, self.draw_thickness)
         draw_form.addRow(self.draw_solid_kind_label, self.draw_solid_kind)
+        draw_form.addRow(self.draw_solid_submode_label, self.draw_solid_submode)
+        draw_form.addRow(self.draw_ext_dx_label, self.draw_ext_dx)
+        draw_form.addRow(self.draw_ext_dy_label, self.draw_ext_dy)
+        draw_form.addRow(self.draw_ext_dz_label, self.draw_ext_dz)
+        draw_form.addRow(self.draw_ext_div_label, self.draw_ext_div_row)
+        draw_form.addRow(self.draw_wp_z_label, self.draw_wp_z)
+        draw_form.addRow(self.draw_grid_step_label, self.draw_grid_step)
         self.draw_truss_behavior_label.setVisible(False)
         self.draw_truss_behavior.setVisible(False)
         self.draw_shell_type_label.setVisible(False)
@@ -1834,8 +1896,18 @@ class MainWindow(QMainWindow):
         self.draw_thickness.setVisible(False)
         self.draw_solid_kind_label.setVisible(False)
         self.draw_solid_kind.setVisible(False)
+        self.draw_solid_submode_label.setVisible(False)
+        self.draw_solid_submode.setVisible(False)
+        for _w in (self.draw_ext_dx_label, self.draw_ext_dx,
+                   self.draw_ext_dy_label, self.draw_ext_dy,
+                   self.draw_ext_dz_label, self.draw_ext_dz,
+                   self.draw_ext_div_label, self.draw_ext_div_row,
+                   self.draw_wp_z_label, self.draw_wp_z,
+                   self.draw_grid_step_label, self.draw_grid_step):
+            _w.setVisible(False)
         draw_lay.addLayout(draw_form)
         draw_lay.addWidget(self.draw_intersect_nodes)
+        draw_lay.addWidget(self.draw_grid_snap)
         finish = QPushButton("Finish  (Esc / right-click)")
         finish.clicked.connect(self._cancel_draw_mode)
         draw_lay.addWidget(finish)
@@ -1856,6 +1928,9 @@ class MainWindow(QMainWindow):
         self.draw_dock.visibilityChanged.connect(self._draw_dock_visibility)
         self.viewport.elementDrawRequested.connect(self._draw_element_between)
         self.viewport.multiNodeDrawRequested.connect(self._draw_multi_node_element)
+        self.viewport.solidBoxRequested.connect(self._solid_box_requested)
+        self.viewport.solidFaceExtrudeRequested.connect(self._solid_face_extrude_requested)
+        self.viewport.gridNodeCreateRequested.connect(self._grid_node_create_requested)
         self.viewport.drawModeCancelled.connect(self._cancel_draw_mode)
 
         # ---- structure / boundary groups -------------------------------
@@ -2111,10 +2186,24 @@ class MainWindow(QMainWindow):
         self._apply_unit_labels()
 
     def _apply_unit_labels(self) -> None:
+        old_scale = getattr(self, "_last_length_scale", UNITS.length(1.0))
+        new_scale = UNITS.length(1.0)
+        ratio = new_scale / old_scale if old_scale else 1.0
         for w in (self.nd_x, self.nd_y, self.nd_z):
             w.setSuffix(" " + UNITS.length_unit)
             w.setDecimals(UNITS.length_decimals)
             w.setSingleStep(UNITS.length(100.0))
+        if hasattr(self, "draw_thickness"):
+            for w in (self.draw_thickness, self.draw_ext_dx, self.draw_ext_dy,
+                      self.draw_ext_dz, self.draw_wp_z, self.draw_grid_step):
+                w.blockSignals(True)
+                val = w.value() * ratio
+                w.setSuffix(" " + UNITS.length_unit)
+                w.setDecimals(UNITS.length_decimals)
+                w.setSingleStep(UNITS.length(100.0))
+                w.setValue(val)
+                w.blockSignals(False)
+        self._last_length_scale = new_scale
 
     def _units_changed(self, *_args) -> None:
         self.project.settings["force_unit"] = self.units_force.currentText()
@@ -3129,12 +3218,36 @@ class MainWindow(QMainWindow):
                 self.el_sec.addItem(f"{s.tag}  {s.name}", s.tag)
             self.el_mat.setCurrentIndex(max(0, self.el_mat.findData(e.mat)))
             self.el_sec.setCurrentIndex(max(0, self.el_sec.findData(e.sec)))
+            has_vecxz = e.kind in ("beam", "force_beam", "disp_beam", "cable")
             for w in (self.el_vx, self.el_vy, self.el_vz):
-                w.setEnabled(e.kind not in SOLID_KINDS and e.kind not in DEVICE_KINDS)
-            vx = e.vecxz or opsgen.auto_vecxz(self.project.node_xyz(e.nodes[0]),
-                                                   self.project.node_xyz(e.nodes[1]))
+                w.setEnabled(has_vecxz)
+            if has_vecxz and len(e.nodes) >= 2:
+                vx = e.vecxz or opsgen.auto_vecxz(self.project.node_xyz(e.nodes[0]),
+                                                       self.project.node_xyz(e.nodes[1]))
+            else:
+                vx = [0.0, 0.0, 1.0]
             for w, v in ((self.el_vx, vx[0]), (self.el_vy, vx[1]), (self.el_vz, vx[2])):
                 w.blockSignals(True); w.setValue(v); w.blockSignals(False)
+        elif len(sel_e) > 1 and not sel_n:
+            self.props.setCurrentIndex(2)
+            elems = [self.project.elements[t] for t in sorted(sel_e) if t in self.project.elements]
+            kinds = sorted({e.kind for e in elems})
+            self.el_title.setText(f"{len(elems)} Elements selected")
+            self.el_info.setText(
+                f"Types: {', '.join(kinds)}<br>"
+                "Apply updates material and section for all selected elements.")
+            self.el_mat.setEnabled(any(e.kind not in DEVICE_KINDS for e in elems))
+            self.el_sec.setEnabled(any(e.kind not in DEVICE_KINDS and e.kind not in SOLID_KINDS for e in elems))
+            self.el_mat.clear(); self.el_sec.clear()
+            for m in self.project.materials.values():
+                self.el_mat.addItem(f"{m.tag}  {m.name}", m.tag)
+            for s in self.project.sections.values():
+                self.el_sec.addItem(f"{s.tag}  {s.name}", s.tag)
+            if elems:
+                self.el_mat.setCurrentIndex(max(0, self.el_mat.findData(elems[0].mat)))
+                self.el_sec.setCurrentIndex(max(0, self.el_sec.findData(elems[0].sec)))
+            for w in (self.el_vx, self.el_vy, self.el_vz):
+                w.setEnabled(False)
         else:
             self.props.setCurrentIndex(0)
             if sel_n or sel_e:
@@ -3699,6 +3812,12 @@ class MainWindow(QMainWindow):
             self.a_time_history_results.setEnabled(False)
         if hasattr(self, "a_spectrum_results"):
             self.a_spectrum_results.setEnabled(False)
+        if hasattr(self, "a_moving_load_results"):
+            self.a_moving_load_results.setEnabled(False)
+        self.live_load_3d_results = None
+        self.live_load_results = None
+        self.live_load_geometry = None
+        self.live_load_modes = {}
         self.static_cache.clear()
         self.steel_design_results = None
         self.aluminum_design_results = None
@@ -3873,6 +3992,22 @@ class MainWindow(QMainWindow):
         self.draw_thickness.setVisible(is_shell)
         self.draw_solid_kind_label.setVisible(is_solid)
         self.draw_solid_kind.setVisible(is_solid)
+        self.draw_solid_submode_label.setVisible(is_solid)
+        self.draw_solid_submode.setVisible(is_solid)
+        submode = str(self.draw_solid_submode.currentData() or "extrude_rect")
+        show_ext = is_solid and submode in ("extrude_rect", "extrude_face")
+        show_div = is_solid and submode in ("extrude_rect", "extrude_face", "box_2pt")
+        for _w in (self.draw_ext_dx_label, self.draw_ext_dx,
+                   self.draw_ext_dy_label, self.draw_ext_dy,
+                   self.draw_ext_dz_label, self.draw_ext_dz):
+            _w.setVisible(show_ext)
+        self.draw_ext_div_label.setVisible(show_div)
+        self.draw_ext_div_row.setVisible(show_div)
+        snap_on = bool(self.draw_grid_snap.isChecked())
+        self.draw_wp_z_label.setVisible(snap_on)
+        self.draw_wp_z.setVisible(snap_on)
+        self.draw_grid_step_label.setVisible(snap_on)
+        self.draw_grid_step.setVisible(snap_on)
         if is_beam:
             self.draw_dock.setWindowTitle("Draw Element")
             self.draw_hint.setText(
@@ -3884,7 +4019,7 @@ class MainWindow(QMainWindow):
                 "Click a start node, then an end node to create a truss member. "
                 "The end node becomes the next start. Right-click, Esc or Finish ends the tool.")
         elif is_shell:
-            st_name = str(self.draw_shell_type.currentData() or "ShellMITC4")
+            st_name = str(self.draw_shell_type.currentData() or "ShellDKGQ")
             need = 3 if st_name in SHELL_TRI_TYPES else 4
             self.draw_dock.setWindowTitle("Draw Shell")
             self.draw_hint.setText(
@@ -3892,11 +4027,22 @@ class MainWindow(QMainWindow):
                 f"to create a {st_name} element. Backspace removes last node; Esc or right-click finishes.")
         else:
             kind = str(self.draw_solid_kind.currentData() or "brick")
-            need = 4 if kind == "tet" else 8
             self.draw_dock.setWindowTitle("Draw Solid")
-            self.draw_hint.setText(
-                f"Click {need} nodes in order ({'i, j, k, l' if need == 4 else '4 bottom CCW, 4 top CCW'}) "
-                f"to create a {kind} element. Backspace removes last node; Esc or right-click finishes.")
+            if submode == "extrude_rect":
+                self.draw_hint.setText(
+                    "Click 2 opposite base corners to extrude a solid prism by (dX, dY, dZ). "
+                    "Enable grid snap to click on an empty workplane.")
+            elif submode == "extrude_face":
+                self.draw_hint.setText(
+                    "Click 4 nodes of a face in order; it extrudes automatically by (dX, dY, dZ).")
+            elif submode == "box_2pt":
+                self.draw_hint.setText(
+                    "Click 2 opposite 3D corners to create a box solid mesh.")
+            else:
+                need = 4 if kind == "tet" else 8
+                self.draw_hint.setText(
+                    f"Click {need} nodes ({'i, j, k, l' if need == 4 else '8 nodes auto-ordered into positive volume'}) "
+                    f"to create a {kind} element. Backspace removes last node; Esc or right-click finishes.")
 
     def toggle_draw_element(self, checked: bool) -> None:
         if checked:
@@ -3957,7 +4103,7 @@ class MainWindow(QMainWindow):
                 self.a_draw_shell.blockSignals(False)
                 return
             self._uncheck_other_draw_actions(self.a_draw_shell)
-            st_name = str(self.draw_shell_type.currentData() or "ShellMITC4")
+            st_name = str(self.draw_shell_type.currentData() or "ShellDKGQ")
             need = 3 if st_name in SHELL_TRI_TYPES else 4
             self._configure_draw_panel("shell")
             self._show_tabbed_dock(self.draw_dock, (self.model_dock,))
@@ -3984,12 +4130,12 @@ class MainWindow(QMainWindow):
             self._uncheck_other_draw_actions(self.a_draw_solid)
             kind = str(self.draw_solid_kind.currentData() or "brick")
             need = 4 if kind == "tet" else 8
+            self._sync_draw_solid_viewport()
             self._configure_draw_panel("solid")
             self._show_tabbed_dock(self.draw_dock, (self.model_dock,))
             self.viewport.set_draw_element_mode(True, kind, need)
-            self._status(f"Draw Solid ({kind}): click {need} nodes. "
-                         "Backspace undoes; Esc or Finish stops.")
-            self._log(f"Draw Solid active ({kind}, {need} nodes).")
+            self._status(f"Draw Solid ({kind}, {self.draw_solid_submode.currentData()}).")
+            self._log(f"Draw Solid active ({kind}, {self.draw_solid_submode.currentData()}).")
         elif not (self.a_draw_element.isChecked()
                   or self.a_draw_truss.isChecked()
                   or self.a_draw_shell.isChecked()):
@@ -3999,19 +4145,127 @@ class MainWindow(QMainWindow):
 
     def _draw_shell_type_changed(self, *_args) -> None:
         if self.a_draw_shell.isChecked():
-            st_name = str(self.draw_shell_type.currentData() or "ShellMITC4")
+            st_name = str(self.draw_shell_type.currentData() or "ShellDKGQ")
             need = 3 if st_name in SHELL_TRI_TYPES else 4
             self._configure_draw_panel("shell")
             self.viewport.set_draw_element_mode(True, "shell", need)
             self._status(f"Draw Shell ({st_name}): click {need} corner nodes.")
 
+    def _sync_draw_solid_viewport(self) -> None:
+        self.viewport.draw_solid_submode = str(self.draw_solid_submode.currentData() or "extrude_rect")
+        self.viewport.draw_solid_extrude_vec = (
+            UNITS.length_base(self.draw_ext_dx.value()),
+            UNITS.length_base(self.draw_ext_dy.value()),
+            UNITS.length_base(self.draw_ext_dz.value()),
+        )
+        self.viewport.draw_grid_snap = bool(self.draw_grid_snap.isChecked())
+        self.viewport.draw_workplane_z = UNITS.length_base(self.draw_wp_z.value())
+        self.viewport.draw_grid_step = max(1.0, UNITS.length_base(self.draw_grid_step.value()))
+        self.viewport.update()
+
+    def _draw_solid_params_changed(self, *_args) -> None:
+        self._sync_draw_solid_viewport()
+        if self.a_draw_solid.isChecked():
+            self._configure_draw_panel("solid")
+        elif self.a_draw_shell.isChecked():
+            self._configure_draw_panel("shell")
+        elif self.a_draw_truss.isChecked():
+            self._configure_draw_panel("truss")
+        elif self.a_draw_element.isChecked():
+            self._configure_draw_panel("beam")
+
+    def _grid_node_create_requested(self, pt) -> None:
+        x, y, z = float(pt[0]), float(pt[1]), float(pt[2])
+        tag = self.project.next_node()
+        self.project.nodes[tag] = Node(tag, x, y, z)
+        self._commit(f"Created node {tag} on workplane grid")
+        self._status(f"Created node {tag} at ({fmt(UNITS.length(x), 1)}, {fmt(UNITS.length(y), 1)}, {fmt(UNITS.length(z), 1)}) {UNITS.length_unit}")
+
+    def _solid_box_requested(self, kind: str, p1, p2) -> None:
+        mat = int(self.draw_material.currentData() or 0)
+        if mat not in self.project.materials:
+            self._warn("Select a valid material in the Draw panel.")
+            return
+        sec = next(iter(self.project.sections), 1)
+        nx = max(1, int(self.draw_ext_nx.value()))
+        ny = max(1, int(self.draw_ext_ny.value()))
+        nz = max(1, int(self.draw_ext_nz.value()))
+        submode = str(self.draw_solid_submode.currentData() or "extrude_rect")
+        x0, x1 = sorted((float(p1[0]), float(p2[0])))
+        y0, y1 = sorted((float(p1[1]), float(p2[1])))
+        if abs(x1 - x0) < 1e-3 or abs(y1 - y0) < 1e-3:
+            self._warn("Pick two points with non-zero X and Y span.")
+            return
+        if submode == "extrude_rect":
+            dx = UNITS.length_base(self.draw_ext_dx.value())
+            dy = UNITS.length_base(self.draw_ext_dy.value())
+            dz = UNITS.length_base(self.draw_ext_dz.value())
+            if abs(dz) < 1e-3:
+                self._warn("Extrude dZ must be non-zero for rectangle extrusion.")
+                return
+            z0 = float(p1[2])
+            base = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0)]
+            top = [(q[0] + dx, q[1] + dy, q[2] + dz) for q in base]
+            corners8 = base + top
+        else:
+            z0, z1 = sorted((float(p1[2]), float(p2[2])))
+            if abs(z1 - z0) < 1e-3:
+                self._warn("Pick two points with non-zero Z span for a 2-point box.")
+                return
+            corners8 = [
+                (x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
+                (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1),
+            ]
+        method = "tet_freudenthal6" if kind == "tet" else "block3d"
+        try:
+            new_nodes, new_elems = meshing.generate_solid_mesh(
+                self.project, corners8, method=method,
+                nx=nx, ny=ny, nz=nz, mat=mat, solid_kind=kind, sec=sec)
+            self._commit(f"Created {len(new_elems)} {kind} solid element(s)")
+            self.viewport.select_elements(new_elems)
+            self._status(f"Draw Solid ({submode}): created {len(new_elems)} {kind} element(s), {len(new_nodes)} node(s)")
+        except Exception as exc:
+            self._warn(f"Solid creation failed: {exc}")
+
+    def _solid_face_extrude_requested(self, kind: str, node_tags) -> None:
+        mat = int(self.draw_material.currentData() or 0)
+        if mat not in self.project.materials:
+            self._warn("Select a valid material in the Draw panel.")
+            return
+        tags = [int(n) for n in node_tags]
+        if len(tags) < 3 or any(n not in self.project.nodes for n in tags):
+            self._warn("Select valid face nodes.")
+            return
+        dx = UNITS.length_base(self.draw_ext_dx.value())
+        dy = UNITS.length_base(self.draw_ext_dy.value())
+        dz = UNITS.length_base(self.draw_ext_dz.value())
+        if abs(dx) + abs(dy) + abs(dz) < 1e-3:
+            self._warn("Enter a non-zero extrusion vector (dX, dY, dZ).")
+            return
+        nz = max(1, int(self.draw_ext_nz.value()))
+        sec = next(iter(self.project.sections), 1)
+        temp_tag = self.project.next_element()
+        self.project.elements[temp_tag] = Element(
+            temp_tag, "shell", tags, mat, sec, None, 100.0, shell_type="ShellDKGQ")
+        try:
+            new_nodes, new_elems = meshing.sweep_shells_to_solids(
+                self.project, [temp_tag], dx=dx, dy=dy, dz=dz, n_layers=nz,
+                solid_kind=kind, mat=mat, sec=sec, remove_source=True)
+            self._commit(f"Extruded face into {len(new_elems)} {kind} solid element(s)")
+            self.viewport.select_elements(new_elems)
+            self._status(f"Extruded face: created {len(new_elems)} {kind} element(s), {len(new_nodes)} node(s)")
+        except Exception as exc:
+            self.project.elements.pop(temp_tag, None)
+            self._warn(f"Face extrusion failed: {exc}")
+
     def _draw_solid_kind_changed(self, *_args) -> None:
         if self.a_draw_solid.isChecked():
             kind = str(self.draw_solid_kind.currentData() or "brick")
             need = 4 if kind == "tet" else 8
+            self._sync_draw_solid_viewport()
             self._configure_draw_panel("solid")
             self.viewport.set_draw_element_mode(True, kind, need)
-            self._status(f"Draw Solid ({kind}): click {need} nodes.")
+            self._status(f"Draw Solid ({kind}): {self.draw_solid_submode.currentData()}.")
 
     def _cancel_draw_mode(self) -> None:
         for act in (self.a_draw_element, self.a_draw_truss,
@@ -4036,9 +4290,15 @@ class MainWindow(QMainWindow):
             return
         sec_tag = next(iter(self.project.sections), 1)
         thickness = UNITS.length_base(self.draw_thickness.value()) if kind == "shell" else 100.0
-        st_name = (str(self.draw_shell_type.currentData() or "ShellMITC4")
-                   if kind == "shell" else "ShellMITC4")
-        if kind in TET_KINDS:
+        st_name = (str(self.draw_shell_type.currentData() or "ShellDKGQ")
+                   if kind == "shell" else "ShellDKGQ")
+        if kind in BRICK_KINDS and len(node_list) == 8:
+            try:
+                node_list = meshing.auto_order_brick_nodes(self.project, node_list)
+            except Exception as exc:
+                self._warn(f"Could not order brick nodes: {exc}")
+                return
+        elif kind in TET_KINDS:
             probe = Element(0, kind, node_list, mat, sec_tag)
             if self.project.element_signed_volume(probe) < 0.0:
                 node_list = flip_solid_nodes(kind, node_list)
@@ -4139,6 +4399,10 @@ class MainWindow(QMainWindow):
             self.project.hinge_assignments.clear()
             self.project.springs.clear()
             self.project.constraints.clear()
+            self.project.lanes.clear()
+            self.project.live_load_cases.clear()
+            self.project.self_weight.clear()
+            self.project.title = wizards.WIZARDS[kind][0]
         self.viewport.clear_selection()
         nodes, elements = wizards.generate(self.project, spec)
         title = wizards.WIZARDS[kind][0]
@@ -4174,6 +4438,19 @@ class MainWindow(QMainWindow):
         self._status(f"Created {len(new_elems)} element(s) and "
                      f"{len(new_nodes)} node(s)")
 
+    def _mesh_quality_note(self) -> str:
+        q = meshing.check_mesh_quality(self.project)
+        parts = []
+        if q["shell_count"]:
+            parts.append(f"max shell AR {q['max_shell_aspect_ratio']:.2f}")
+        if q["solid_count"]:
+            parts.append(f"max solid AR {q['max_solid_aspect_ratio']:.2f}")
+        if q["inverted_solids"]:
+            parts.append(f"{len(q['inverted_solids'])} inverted solid(s)")
+        if q["hanging_nodes"]:
+            parts.append(f"{len(q['hanging_nodes'])} hanging node(s)")
+        return (" | Quality: " + ", ".join(parts)) if parts else ""
+
     def mesh_shell(self) -> None:
         if not self.project.materials:
             self._warn("Create at least one material before meshing shells.")
@@ -4190,17 +4467,19 @@ class MainWindow(QMainWindow):
                 new_nodes, replaced, new_elems = meshing.mesh_selected_shells(
                     self.project, selected_shells,
                     method=spec["method"], nx=spec["nx"], ny=spec["ny"],
-                    mesh_size=spec["mesh_size"], shell_type=spec["shell_type"])
+                    mesh_size=spec["mesh_size"], shell_type=spec["shell_type"],
+                    conform_beams=bool(spec.get("conform_beams", False)))
                 if not new_elems:
                     self._warn("No shell elements were meshed.")
                     return
+                note = self._mesh_quality_note()
                 self._commit(
                     f"Meshed {len(replaced)} shell(s) into {len(new_elems)} "
                     f"{spec['shell_type']} element(s)")
                 self.viewport.select_elements(new_elems)
                 self._status(
                     f"Mesh Shell ({spec['method']}): replaced {len(replaced)} shell(s) "
-                    f"with {len(new_elems)} {spec['shell_type']} ({len(new_nodes)} new node(s))")
+                    f"with {len(new_elems)} {spec['shell_type']} ({len(new_nodes)} new node(s)){note}")
             else:
                 sec = next(iter(self.project.sections), 1)
                 new_nodes, new_elems = meshing.generate_shell_mesh(
@@ -4208,14 +4487,16 @@ class MainWindow(QMainWindow):
                     method=spec["method"], nx=spec["nx"], ny=spec["ny"],
                     mesh_size=spec["mesh_size"], mat=spec["mat"],
                     thickness=spec["thickness"], shell_type=spec["shell_type"],
-                    sec=sec)
+                    sec=sec, holes=spec.get("holes") or None,
+                    conform_beams=bool(spec.get("conform_beams", False)))
+                note = self._mesh_quality_note()
                 self._commit(
                     f"Generated {len(new_elems)} {spec['shell_type']} shell element(s)")
                 self.viewport.select_elements(new_elems)
                 self.viewport.fit()
                 self._status(
                     f"Mesh Shell ({spec['method']}): created {len(new_elems)} "
-                    f"{spec['shell_type']} ({len(new_nodes)} node(s))")
+                    f"{spec['shell_type']} ({len(new_nodes)} node(s)){note}")
         except Exception as exc:
             self._warn(f"Shell meshing failed: {exc}")
 
@@ -4240,26 +4521,91 @@ class MainWindow(QMainWindow):
                 if not new_elems:
                     self._warn("No solid elements were meshed.")
                     return
+                note = self._mesh_quality_note()
                 self._commit(
                     f"Meshed {len(replaced)} solid(s) into {len(new_elems)} element(s)")
                 self.viewport.select_elements(new_elems)
                 self._status(
                     f"Mesh Solid ({spec['method']}): replaced {len(replaced)} solid(s) "
-                    f"with {len(new_elems)} element(s) ({len(new_nodes)} new node(s))")
+                    f"with {len(new_elems)} element(s) ({len(new_nodes)} new node(s)){note}")
             else:
                 sec = next(iter(self.project.sections), 1)
-                new_nodes, new_elems = meshing.generate_solid_mesh(
-                    self.project, spec["corners8"],
-                    method=spec["method"], nx=spec["nx"], ny=spec["ny"], nz=spec["nz"],
-                    mat=spec["mat"], solid_kind=spec["solid_kind"], sec=sec)
+                if spec["method"] == "poly_tet":
+                    base_poly = spec["corners8"][:4]
+                    new_nodes, new_elems = meshing.extrude_polygon_to_tets(
+                        self.project, base_poly,
+                        mesh_size=float(spec.get("mesh_size", 500.0)),
+                        dz=float(spec.get("dz", 1000.0)),
+                        n_layers=spec["nz"], mat=spec["mat"], sec=sec,
+                        bias=float(spec.get("bias_z", 1.0)))
+                else:
+                    new_nodes, new_elems = meshing.generate_solid_mesh(
+                        self.project, spec["corners8"],
+                        method=spec["method"], nx=spec["nx"], ny=spec["ny"], nz=spec["nz"],
+                        mat=spec["mat"], solid_kind=spec["solid_kind"], sec=sec,
+                        bias_x=float(spec.get("bias_x", 1.0)),
+                        bias_y=float(spec.get("bias_y", 1.0)),
+                        bias_z=float(spec.get("bias_z", 1.0)))
+                note = self._mesh_quality_note()
                 self._commit(f"Generated {len(new_elems)} solid element(s)")
                 self.viewport.select_elements(new_elems)
                 self.viewport.fit()
                 self._status(
                     f"Mesh Solid ({spec['method']}): created {len(new_elems)} "
-                    f"solid element(s) ({len(new_nodes)} node(s))")
+                    f"solid element(s) ({len(new_nodes)} node(s)){note}")
         except Exception as exc:
             self._warn(f"Solid meshing failed: {exc}")
+
+    def extrude_entities(self) -> None:
+        if not self.project.materials:
+            self._warn("Create at least one material before extruding entities.")
+            return
+        sel_nodes = sorted(self.viewport.sel_nodes)
+        sel_lines = sorted(
+            t for t in self.viewport.sel_elements
+            if t in self.project.elements
+            and self.project.elements[t].kind in meshing.LINE_ELEMENT_KINDS)
+        sel_shells = sorted(
+            t for t in self.viewport.sel_elements
+            if t in self.project.elements
+            and self.project.elements[t].kind == "shell")
+        if not (sel_nodes or sel_lines or sel_shells):
+            self._warn("Select nodes, line elements, or shell elements to extrude.")
+            return
+        dlg = dialogs.ExtrudeDialog(self.project, sel_nodes, sel_lines + sel_shells, self)
+        if not dlg.exec():
+            return
+        spec = dlg.spec()
+        try:
+            new_nodes, new_elems = meshing.extrude_entities(
+                self.project,
+                mode=spec["mode"],
+                node_tags=spec["node_tags"],
+                elem_tags=spec["elem_tags"],
+                transform=spec["transform"],
+                dx=spec["dx"], dy=spec["dy"], dz=spec["dz"],
+                n_steps=spec["n_steps"],
+                revolve_origin=spec["revolve_origin"],
+                revolve_axis=spec["revolve_axis"],
+                angle_deg=spec["angle_deg"],
+                mat=spec["mat"], sec=spec["sec"],
+                line_kind=spec["line_kind"],
+                shell_type=spec["shell_type"],
+                thickness=spec["thickness"],
+                solid_kind=spec["solid_kind"],
+                remove_source=spec["remove_source"],
+            )
+            if not new_elems:
+                self._warn("Extrusion produced no elements. Check your selection and direction.")
+                return
+            note = self._mesh_quality_note()
+            self._commit(f"Extruded {spec['mode']} ({len(new_elems)} new element(s))")
+            self.viewport.select_elements(new_elems)
+            self._status(
+                f"Extrude ({spec['mode']}): created {len(new_elems)} element(s) "
+                f"and {len(new_nodes)} node(s){note}")
+        except Exception as exc:
+            self._warn(f"Extrusion failed: {exc}")
 
     def intersect_elements(self) -> None:
         selected = sorted(self.viewport.sel_elements)
@@ -4348,7 +4694,7 @@ class MainWindow(QMainWindow):
                     tag, e.kind, [mapping[n] for n in e.nodes], e.mat, e.sec,
                     list(e.vecxz) if e.vecxz else None, e.thickness, e.group,
                     e.behavior, dict(e.device), e.integration,
-                    e.integration_points)
+                    e.integration_points, shell_type=e.shell_type)
         self._commit(f"Copied {len(node_set)} node(s) ×{count}")
         if dlg.keep_selection.isChecked():
             self.viewport.select_nodes(new_nodes)
@@ -4408,7 +4754,7 @@ class MainWindow(QMainWindow):
                     tag, e.kind, nodes, e.mat, e.sec,
                     list(e.vecxz) if e.vecxz else None, e.thickness, e.group,
                     e.behavior, dict(e.device), e.integration,
-                    e.integration_points)
+                    e.integration_points, shell_type=e.shell_type)
             self._commit(f"Mirrored {len(node_set)} node(s)")
             self.viewport.select_nodes(new_nodes)
         else:
@@ -4589,7 +4935,7 @@ class MainWindow(QMainWindow):
             for tag in selected:
                 self.project.hinge_assignments[tag] = hinge.tag
                 assigned += 1
-        points = ", ".join(f"{r:.4g} rad / {m / 1000.0:.4g} {UNITS.moment_unit}"
+        points = ", ".join(f"{r:.4g} rad / {UNITS.moment(m):.4g} {UNITS.moment_unit}"
                            for r, m in hinge.curve)
         self._commit(f"Created moment backbone hinge {hinge.name}")
         self.refresh_all()
@@ -5037,7 +5383,15 @@ class MainWindow(QMainWindow):
         if not dlg.exec():
             return
         self.project.combos = dlg.combos
-        self._commit("Edited load combinations")
+        # Preserve basic static/live-load cached results; drop only stale combo caches
+        for cname in list(self.project.combos):
+            self.static_cache.pop(cname, None)
+        self.history.push(self.project.to_dict())
+        self._refresh_scenarios()
+        self._refresh_tree()
+        self._refresh_props()
+        self._refresh_results_panel()
+        self._status("Updated load combinations (basic results preserved)")
 
     # ================================================================ analysis
     def analysis_settings(self) -> None:
@@ -5183,6 +5537,8 @@ class MainWindow(QMainWindow):
                 "LL Min": ("3d", "min"),
                 "LL All": ("3d", "both"),
             }
+            if hasattr(self, "a_moving_load_results"):
+                self.a_moving_load_results.setEnabled(True)
             self._log(res.summary())
             self._status(f"3D moving-load analysis '{res.case_name}' complete")
         elif isinstance(res, dict) and res.get("mode") == "1d":
@@ -5195,11 +5551,15 @@ class MainWindow(QMainWindow):
                 "LL Min": ("truck", "min"),
                 "LL All": ("envelope", "both"),
             }
+            if hasattr(self, "a_moving_load_results"):
+                self.a_moving_load_results.setEnabled(False)
             self._log(result.summary())
             self._status("1D moving-load analysis complete")
         else:
             return
         self._set_locked(True)
+        self._refresh_scenarios()
+        self._refresh_tree()
         self._refresh_results_panel()
         self.results_scenario = "LL All"
         self.scenario_combo.setCurrentText("LL All")
@@ -5211,6 +5571,61 @@ class MainWindow(QMainWindow):
         self._show_tabbed_dock(
             self.results_dock, (self.groups_dock, self.props_dock))
         self._apply_beam_diagram()
+
+    def show_moving_load_results(self) -> None:
+        from . import live_load as _ll
+        res = self.live_load_3d_results
+        if res is None:
+            self._warn("Run a 3D moving-load analysis first.")
+            return
+        dlg = MovingLoadResultsDialog(self.project, res, self)
+
+        def _plot_env(comp: str, mode: str) -> None:
+            scen = {"max": "LL Max", "min": "LL Min"}.get(mode, "LL All")
+            self.results_scenario = scen
+            self.scenario_combo.setCurrentText(scen)
+            if hasattr(self, "results_panel"):
+                self.results_panel.set_current_scenario(scen)
+                for key, cb in self.results_panel.component_boxes.items():
+                    cb.setChecked(key == comp)
+            self._apply_beam_diagram()
+
+        def _show_truck(elem_tag: int, comp: str, extreme: str) -> None:
+            wheels = _ll.governing_truck_wheels(
+                self.project, res, elem_tag=elem_tag, component=comp, extreme=extreme)
+            title = f"Governing {extreme.upper()} truck: Elem {elem_tag} ({comp})"
+            self.viewport.set_governing_truck(wheels, title)
+            self._status(f"{title} — {len(wheels)} wheel load(s) shown")
+
+        def _export_static(elem_tag: int, comp: str, extreme: str) -> None:
+            try:
+                cname = _ll.export_governing_static_case(
+                    self.project, res, elem_tag=elem_tag,
+                    component=comp, extreme=extreme)
+                self._refresh_scenarios()
+                self._refresh_tree()
+                self.history.push(self.project.to_dict())
+                self._status(f"Exported governing placement to static load case '{cname}'.")
+                self._log(f"Exported governing placement to static load case '{cname}'.")
+            except Exception as exc:
+                self._warn(f"Could not export governing placement: {exc}")
+
+        def _gen_combos() -> None:
+            created = opsgen.generate_bridge_s6_19_combos(self.project)
+            for c in created:
+                self.static_cache.pop(c.name, None)
+            self._refresh_scenarios()
+            self._refresh_tree()
+            self._refresh_props()
+            self._refresh_results_panel()
+            self._status(f"Generated {len(created)} CSA S6-19 bridge load combination(s).")
+            self._log(f"Generated {len(created)} CSA S6-19 bridge load combination(s).")
+
+        dlg.plotEnvelopeRequested.connect(_plot_env)
+        dlg.showTruckRequested.connect(_show_truck)
+        dlg.exportStaticRequested.connect(_export_static)
+        dlg.generateCombosRequested.connect(_gen_combos)
+        dlg.exec()
 
     def run_static(self) -> None:
         scenario = self._scenario()
@@ -5317,7 +5732,6 @@ class MainWindow(QMainWindow):
                            self._pushover_finished)
 
     def _pushover_finished(self, res: opsgen.PushoverResults) -> None:
-        self._clear_results()
         self.pushover_results = res
         self.a_pushover_results.setEnabled(True)
         self._set_locked(True)
@@ -5390,7 +5804,12 @@ class MainWindow(QMainWindow):
                            self._time_history_finished)
 
     def _time_history_finished(self, res: opsgen.TimeHistoryResults) -> None:
-        self._clear_results()
+        if self.time_history_step_scenario:
+            self.static_cache.pop(self.time_history_step_scenario, None)
+            self.time_history_step_scenario = ""
+        if self.time_history_dialog is not None:
+            self.time_history_dialog.close()
+            self.time_history_dialog = None
         self.time_history_results = res
         self.a_time_history_results.setEnabled(True)
         self._set_locked(True)
@@ -5519,7 +5938,9 @@ class MainWindow(QMainWindow):
 
     def _response_spectrum_finished(self,
                                     res: opsgen.ResponseSpectrumResults) -> None:
-        self._clear_results()
+        if self.response_spectrum_dialog is not None:
+            self.response_spectrum_dialog.close()
+            self.response_spectrum_dialog = None
         self.response_spectrum_results = res
         self.a_spectrum_results.setEnabled(True)
         self._set_locked(True)
@@ -5650,6 +6071,22 @@ class MainWindow(QMainWindow):
         self.project.hinge_assignments = {
             t: h for t, h in self.project.hinge_assignments.items()
             if t in self.project.elements and h in self.project.hinge_defs}
+        self.project.springs = {
+            t: sp for t, sp in self.project.springs.items()
+            if sp.node in self.project.nodes}
+        self.project.constraints = [
+            c for c in self.project.constraints
+            if c.master in self.project.nodes
+            and all(s in self.project.nodes for s in c.slaves)]
+        for ln in self.project.lanes.values():
+            ln.element_tags = [t for t in ln.element_tags if t in self.project.elements]
+            ln.distribution_elements = [
+                t for t in ln.distribution_elements if t in self.project.elements]
+        for grp in getattr(self.project, "groups", {}).values():
+            if hasattr(grp, "nodes"):
+                grp.nodes = [t for t in grp.nodes if t in self.project.nodes]
+            if hasattr(grp, "elements"):
+                grp.elements = [t for t in grp.elements if t in self.project.elements]
         self.viewport.clear_selection()
         self._clear_results()
         self._commit(f"Deleted {len(nodes)} node(s), {len(elems) + len(removed_el)} element(s)")
@@ -5670,17 +6107,27 @@ class MainWindow(QMainWindow):
         self._commit(f"Updated node {tag}")
 
     def _apply_element_props(self) -> None:
-        sel = self.viewport.sel_elements
-        if len(sel) != 1:
+        sel = sorted(self.viewport.sel_elements)
+        if not sel:
             return
-        tag = next(iter(sel))
-        e = self.project.elements.get(tag)
-        if not e:
-            return
-        e.mat = self.el_mat.currentData()
-        e.sec = self.el_sec.currentData()
-        e.vecxz = [self.el_vx.value(), self.el_vy.value(), self.el_vz.value()]
-        self._commit(f"Updated element {tag}")
+        mat_val = self.el_mat.currentData()
+        sec_val = self.el_sec.currentData()
+        updated = 0
+        for tag in sel:
+            e = self.project.elements.get(tag)
+            if not e:
+                continue
+            if e.kind not in DEVICE_KINDS and mat_val is not None:
+                e.mat = mat_val
+            if e.kind not in DEVICE_KINDS and e.kind not in SOLID_KINDS and sec_val is not None:
+                e.sec = sec_val
+            if len(sel) == 1 and e.kind in ("beam", "force_beam", "disp_beam", "cable"):
+                e.vecxz = [self.el_vx.value(), self.el_vy.value(), self.el_vz.value()]
+            updated += 1
+        if updated == 1:
+            self._commit(f"Updated element {sel[0]}")
+        elif updated > 1:
+            self._commit(f"Updated {updated} elements")
 
     # ================================================================== tables
     def open_tables_for_current_tab(self) -> None:

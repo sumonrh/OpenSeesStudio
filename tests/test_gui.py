@@ -1737,6 +1737,20 @@ check("draw element creates a beam",
 win.viewport.mousePressEvent(QMouseEvent(
     QEvent.MouseButtonPress, QPointF(10, 10), QPointF(10, 10),
     Qt.RightButton, Qt.RightButton, Qt.NoModifier))
+win.viewport.mouseMoveEvent(QMouseEvent(
+    QEvent.MouseMove, QPointF(50, 20), QPointF(50, 20),
+    Qt.RightButton, Qt.RightButton, Qt.NoModifier))
+win.viewport.mouseReleaseEvent(QMouseEvent(
+    QEvent.MouseButtonRelease, QPointF(50, 20), QPointF(50, 20),
+    Qt.RightButton, Qt.NoButton, Qt.NoModifier))
+check("right drag orbits without ending drawing",
+      win.viewport.draw_element_mode and win.a_draw_element.isChecked())
+win.viewport.mousePressEvent(QMouseEvent(
+    QEvent.MouseButtonPress, QPointF(10, 10), QPointF(10, 10),
+    Qt.RightButton, Qt.RightButton, Qt.NoModifier))
+win.viewport.mouseReleaseEvent(QMouseEvent(
+    QEvent.MouseButtonRelease, QPointF(10, 10), QPointF(10, 10),
+    Qt.RightButton, Qt.NoButton, Qt.NoModifier))
 check("right click ends drawing",
       not win.viewport.draw_element_mode and win.draw_dock.isHidden()
       and not win.a_draw_element.isChecked())
@@ -2262,6 +2276,46 @@ rc_dlg.close()
 rc_dlg.deleteLater()
 ml_vp.deleteLater()
 del rdlg, mld, rc_dlg, ml_vp
+app.processEvents()
+
+# ---- Phase 4/5 new UI verification -----------------------------------------
+from app import dialogs as _dlgs, live_load as _ll, meshing as _ms  # noqa: E402
+from app.moving_load_results_dialog import MovingLoadResultsDialog  # noqa: E402
+
+check("Node/Element tab has Extrude action", hasattr(win, "a_extrude"))
+check("Results tab has Moving Load Results action", hasattr(win, "a_moving_load_results"))
+check("Draw Shell defaults to ShellDKGQ", win.draw_shell_type.currentData() == "ShellDKGQ")
+check("Draw Solid has submode selector", hasattr(win, "draw_solid_submode") and win.draw_solid_submode.count() == 4)
+
+_edlg = _dlgs.ExtrudeDialog(win.project, [1], [1], win)
+_espec = _edlg.spec()
+check("ExtrudeDialog returns valid spec", _espec["mode"] in ("node_to_line", "line_to_shell", "shell_to_solid"))
+_edlg.close(); _edlg.deleteLater()
+
+_cdlg = _dlgs.ComboDialog(win.project, win)
+_cdlg._generate_s6_19_bridge()
+check("ComboDialog generates S6-19 bridge combos", len(_cdlg.combos) >= 5)
+_cdlg.close(); _cdlg.deleteLater()
+
+_lcdlg = _dlgs.LoadCaseDialog(win.project, win)
+check("LoadCaseDialog tracks original names", _lcdlg.table.rowCount() >= 1)
+_lcdlg.close(); _lcdlg.deleteLater()
+
+_mock_ml = _ll.MovingLoad3DResults(
+    case_name="TEST_ML",
+    element_max={1: {"My": [100.0, 200.0, 300.0, 200.0, 100.0], "Vz": [10.0, 5.0, 0.0, -5.0, -10.0]}},
+    element_min={1: {"My": [-50.0, -40.0, -20.0, -40.0, -50.0], "Vz": [-15.0, -10.0, -5.0, -10.0, -15.0]}},
+    element_kind={1: "beam"},
+    disp_max={1: [0.0, 0.0, 2.0, 0.0, 0.0, 0.0]},
+    disp_min={1: [0.0, 0.0, -5.0, 0.0, 0.0, 0.0]},
+    reaction_max={1: [0.0, 0.0, 120.0, 0.0, 0.0, 0.0]},
+    reaction_min={1: [0.0, 0.0, -20.0, 0.0, 0.0, 0.0]},
+    max_disp=5.0,
+)
+_mrdlg = MovingLoadResultsDialog(win.project, _mock_ml, win)
+check("MovingLoadResultsDialog populates envelopes & reactions",
+      _mrdlg.env_table.rowCount() == 1 and _mrdlg.react_table.rowCount() == 1)
+_mrdlg.close(); _mrdlg.deleteLater()
 app.processEvents()
 
 print()

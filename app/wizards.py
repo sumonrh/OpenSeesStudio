@@ -5,7 +5,8 @@ from __future__ import annotations
 import math
 from typing import Dict, List, Tuple
 
-from .model import BRICK_KINDS, Element, Node, Project
+from .model import (BRICK_KINDS, Element, Lane, LiveLoadCase, LiveLoadSubCase,
+                    Node, Project, Vehicle)
 
 WIZARDS = {
     "frame2d": ("2D Frame", "Moment frame in the X-Z plane."),
@@ -47,6 +48,16 @@ class _Builder:
         self.p.elements[tag] = Element(tag, kind, [i, j], mat, sec,
                                        list(vecxz) if vecxz else None)
         self.element_count += 1
+
+    def shell(self, nodes: List[int], mat: int, sec: int,
+              thickness: float = 225.0, shell_type: str = "ShellDKGQ") -> int:
+        tag = self._next_element_tag
+        self._next_element_tag += 1
+        self.p.elements[tag] = Element(
+            tag, "shell", list(nodes), mat, sec, None,
+            thickness=float(thickness), shell_type=str(shell_type or "ShellDKGQ"))
+        self.element_count += 1
+        return tag
 
     def solid(self, nodes: List[int], mat: int, sec: int, kind: str) -> None:
         tag = self._next_element_tag
@@ -140,39 +151,144 @@ def _truss(p: Project, b: _Builder, spec: dict) -> None:
 
 
 def _bridge(p: Project, b: _Builder, spec: dict) -> None:
-    spans = spec["spans"]
-    length = spec["span_length"]
-    width = spec["width"]
-    girders = spec["girders"]
-    spacing = spec["cross_spacing"]
-    mat = spec["mat"]
+    spans = max(1, int(spec.get("spans", 1)))
+    raw_lengths = spec.get("span_lengths")
+    if raw_lengths and isinstance(raw_lengths, (list, tuple)):
+        span_lengths = [max(1.0, float(v)) for v in raw_lengths]
+        spans = len(span_lengths)
+    else:
+        span_lengths = [max(1.0, float(spec.get("span_length", 30000.0)))] * spans
+    total_len = sum(span_lengths)
+    width = max(1.0, float(spec.get("width", 12000.0)))
+    girders = max(1, int(spec.get("girders", 5)))
+    spacing = max(1.0, float(spec.get("cross_spacing", 5000.0)))
+    mat = int(spec["mat"])
+    skew_deg = float(spec.get("skew_deg", 0.0) or 0.0)
+    skew_tan = math.tan(math.radians(max(-60.0, min(60.0, skew_deg))))
+    crest_sag = float(spec.get("crest_sag_mm", 0.0) or 0.0)
+    overhang = max(0.0, float(spec.get("overhang_mm", 0.0) or 0.0))
+    include_deck = bool(spec.get("include_deck", False))
+    deck_thickness = max(10.0, float(spec.get("deck_thickness", 225.0) or 225.0))
+    deck_shell_type = str(spec.get("deck_shell_type") or "ShellDKGQ")
+    auto_live_load = bool(spec.get("auto_live_load", False))
+    num_lanes = max(1, int(spec.get("num_lanes", 2) or 2))
+    vehicle_preset = str(spec.get("vehicle_preset") or "CL-625")
+    generate_combos = bool(spec.get("generate_combos", False))
 
-    ys = [j * width / (girders - 1) for j in range(girders)]
+    if girders == 1:
+        ys = [0.5 * width]
+    else:
+        ys = [j * width / (girders - 1) for j in range(girders)]
+    y_center = 0.5 * width
+
+    pier_xs: List[float] = [0.0]
+    acc = 0.0
+    for sl in span_lengths:
+        acc += sl
+        pier_xs.append(round(acc, 6))
+
     xs: List[float] = [0.0]
-    for k in range(spans):
-        start = k * length
-        parts = max(1, math.ceil(length / max(spacing, 1e-6)))
+    for s_start, sl in zip(pier_xs[:-1], span_lengths):
+        parts = max(1, math.ceil(sl / max(spacing, 1e-6)))
         for i in range(1, parts + 1):
-            xs.append(round(start + i * length / parts, 6))
+            xs.append(round(s_start + i * sl / parts, 6))
     xs = sorted(set(xs))
+
+    def _xyz(x_base: float, y_val: float):
+        u = (x_base / total_len) if total_len > 1e-6 else 0.0
+        z_val = 4.0 * crest_sag * u * (1.0 - u)
+        x_val = x_base + (y_val - y_center) * skew_tan
+        return (x_val, y_val, z_val)
 
     for y in ys:
         for a, c in zip(xs, xs[1:]):
-            b.beam(b.node(a, y, 0.0), b.node(c, y, 0.0),
+            p1 = _xyz(a, y)
+            p2 = _xyz(c, y)
+            b.beam(b.node(*p1), b.node(*p2),
                    mat, spec["girder_sec"], [0.0, 0.0, 1.0])
     for x in xs:
         for a, c in zip(ys, ys[1:]):
-            b.beam(b.node(x, a, 0.0), b.node(x, c, 0.0),
+            p1 = _xyz(x, a)
+            p2 = _xyz(x, c)
+            b.beam(b.node(*p1), b.node(*p2),
                    mat, spec["cross_sec"], [0.0, 0.0, 1.0])
 
-    supports = sorted({k * length for k in range(spans + 1)})
+    if include_deck:
+        deck_ys = list(ys)
+        if overhang > 1e-3:
+            deck_ys = [ys[0] - overhang] + deck_ys + [ys[-1] + overhang]
+        for a, c in zip(xs, xs[1:]):
+            for ya, yb in zip(deck_ys, deck_ys[1:]):
+                n0 = b.node(*_xyz(a, ya))
+                n1 = b.node(*_xyz(c, ya))
+                n2 = b.node(*_xyz(c, yb))
+                n3 = b.node(*_xyz(a, yb))
+                b.shell([n0, n1, n2, n3], mat, spec["girder_sec"],
+                        thickness=deck_thickness, shell_type=deck_shell_type)
+
+    supports = sorted(set(pier_xs))
     for x in supports:
         for y in ys:
-            b.support(b.node(x, y, 0.0), False, False, True)
+            b.support(b.node(*_xyz(x, y)), False, False, True)
         if x == 0.0:
-            b.support(b.node(x, ys[0], 0.0), True, True, True)
+            b.support(b.node(*_xyz(x, ys[0])), True, True, True)
         else:
-            b.support(b.node(x, ys[0], 0.0), False, True, True)
+            b.support(b.node(*_xyz(x, ys[0])), False, True, True)
+
+    if auto_live_load:
+        from .live_load import VEHICLE_PRESETS, preset_axles
+        preset = vehicle_preset if vehicle_preset in VEHICLE_PRESETS else "CL-625"
+        axles = [(a.load, a.spacing) for a in preset_axles(preset)]
+        vtag = max(p.vehicles, default=0) + 1
+        p.vehicles[vtag] = Vehicle(
+            tag=vtag, name=preset, model=preset, axles=axles,
+            wheel_gauge=1800.0, clearance_width=3000.0,
+            lane_udl=9.0, lane_truck_factor=0.80,
+            variable_axle=2 if preset == "BCL-625" else None,
+        )
+        lane_width = 3500.0 if (width + 2.0 * overhang) >= num_lanes * 3500.0 else (width + 2.0 * overhang) / num_lanes
+        total_deck_w = width + 2.0 * overhang
+        spine_pts = [_xyz(x, y_center) for x in xs]
+        lane_tags: List[int] = []
+        dist_mode = "direct_3d" if include_deck else "lever_rule"
+        for k in range(num_lanes):
+            # Evenly distribute lanes transversely across the deck width
+            offset = -0.5 * total_deck_w + (k + 0.5) * (total_deck_w / num_lanes)
+            ltag = max(p.lanes, default=0) + 1
+            p.lanes[ltag] = Lane(
+                tag=ltag,
+                name=f"Lane {k + 1}",
+                start=spine_pts[0],
+                end=spine_pts[-1],
+                offset=offset,
+                width=lane_width,
+                points=list(spine_pts),
+                wheel_spacing=1800.0,
+                direction_mode="both",
+                distribution_mode=dist_mode,
+            )
+            lane_tags.append(ltag)
+        p.live_load_cases["LL_CSA"] = LiveLoadCase(
+            name="LL_CSA",
+            vehicle_tag=vtag,
+            lane_tag=lane_tags[0],
+            lane_udl=9.0,
+            subcases=[LiveLoadSubCase(
+                vehicle_tag=vtag,
+                lane_tags=lane_tags,
+                scale_factor=1.0,
+                min_loaded=1,
+                max_loaded=len(lane_tags),
+            )],
+            load_mode="envelope",
+            scale_factor=1.0,
+            solver_mode="3d_opensees",
+            sweep_increment=1.0,
+        )
+
+    if generate_combos:
+        from .opsgen import generate_bridge_s6_19_combos
+        generate_bridge_s6_19_combos(p)
 
 
 def _solid_block(p: Project, b: _Builder, spec: dict) -> None:

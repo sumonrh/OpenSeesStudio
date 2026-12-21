@@ -1540,28 +1540,25 @@ class MovingLoad3DResults:
                 fx = comps.get("Fx", [0.0])
                 element_forces[tag] = [float(fx[0])]
                 continue
-            # Pack 12 local end-force entries consistent with beamdiagram._station_value:
-            # At i-end (idx 0): Fx=-f[0], Vy=-f[1], Vz=-f[2], Mx=-f[3], My=f[4], Mz=-f[5]
-            # At j-end (idx -1): mirror signs into f[6..11]
+            # Pack real I-end (station 0) and J-end (station -1) local end forces
+            # consistent with beamdiagram._station_value sign conventions:
+            # At i-end: Fx=-f[0], Vy=-f[1], Vz=-f[2], Mx=-f[3], My=f[4], Mz=-f[5]
+            # At j-end: mirror into f[6..11]
             fx = comps.get("Fx", [0.0, 0.0])
             vy = comps.get("Vy", [0.0, 0.0])
             vz = comps.get("Vz", [0.0, 0.0])
             mx = comps.get("Mx", [0.0, 0.0])
             my = comps.get("My", [0.0, 0.0])
             mz = comps.get("Mz", [0.0, 0.0])
-            # For end-force compatibility with design checks that scan max(abs(ends)),
-            # use station peak at end i when interior governs and ends are smaller.
-            def _peak(vals):
-                return max(vals) if is_max else min(vals)
             element_forces[tag] = [
                 -float(fx[0]), -float(vy[0]), -float(vz[0]),
                 -float(mx[0]), float(my[0]), -float(mz[0]),
-                float(_peak(fx)), float(_peak(vy)), float(_peak(vz)),
-                float(_peak(mx)), -float(_peak(my)), float(_peak(mz)),
+                float(fx[-1]), float(vy[-1]), float(vz[-1]),
+                float(mx[-1]), -float(my[-1]), float(mz[-1]),
             ]
         disps = {t: list(v) for t, v in d_map.items()}
         reacts = {t: list(v) for t, v in r_map.items()}
-        md = max((max(abs(x) for x in v) for v in disps.values()), default=0.0)
+        md = max((max(abs(x) for x in v[:3]) for v in disps.values()), default=0.0)
         suffix = "Max" if is_max else "Min"
         return StaticResults(
             scenario=f"{self.case_name} ({suffix})",
@@ -1571,6 +1568,10 @@ class MovingLoad3DResults:
             element_kind=dict(self.element_kind),
             max_disp=md,
             log=self.log,
+            station_forces={
+                t: {c: list(vals) for c, vals in cmap.items()}
+                for t, cmap in e_map.items()
+            },
         )
 
     def max_static_results(self):
@@ -1837,7 +1838,7 @@ def analyze_3d_moving_load(
                 frac = 0.05 + 0.55 * (ki + si / max(1, n_stations)) / total_keys
                 progress(frac, f"3D influence solves: {lane.name} ({si + 1}/{n_stations})")
 
-            c_pt, t_vec, n_vec, _up = lane.sample_at_station(float(s_mm))
+            c_pt, t_vec, n_vec, _up = lane.shifted_sample_at_station(float(s_mm))
             if half_g > 1.0:
                 wheels = [
                     ((c_pt[0] + half_g * n_vec[0],
@@ -2189,6 +2190,9 @@ def analyze_3d_moving_load(
                 and sum(len(s) for s in all_sc_lanes) == len(set().union(*all_sc_lanes)))
 
     sc_evals = [_combine_subcase(sc) for sc in subcases]
+    disjoint_combos_max: Optional[List[Tuple[int, ...]]] = None
+    disjoint_combos_min: Optional[List[Tuple[int, ...]]] = None
+    sc_data: List[tuple] = []
     if len(subcases) == 1:
         sc_max, sc_min, ord_max, ord_min, bn_max, bn_min = sc_evals[0]
         final_max = np.maximum(0.0, sc_max)
@@ -2197,8 +2201,6 @@ def analyze_3d_moving_load(
         win_sc_min = np.zeros(n_resp, dtype=int)
     elif disjoint:
         # Combine disjoint sub-cases simultaneously with global MPF(total_lanes)
-        # Precompute sorted cumulative sums per subcase
-        sc_data = []
         for sc in subcases:
             k_lanes = len(sc.lane_tags)
             sf = float(sc.scale_factor) * case_scale
@@ -2220,15 +2222,24 @@ def analyze_3d_moving_load(
         import itertools
         final_max = np.zeros(n_resp, dtype=float)
         final_min = np.zeros(n_resp, dtype=float)
-        for combo in itertools.product(*(d[5] for d in sc_data)):
+        combo_list = list(itertools.product(*(d[5] for d in sc_data)))
+        win_combo_idx_max = np.full(n_resp, -1, dtype=int)
+        win_combo_idx_min = np.full(n_resp, -1, dtype=int)
+        for ci_c, combo in enumerate(combo_list):
             n_tot = sum(combo)
             if n_tot <= 0:
                 continue
             mpf = case.mpf_for(n_tot)
             tot_mx = sum(d[1][cnt] for d, cnt in zip(sc_data, combo)) * mpf
             tot_mn = sum(d[2][cnt] for d, cnt in zip(sc_data, combo)) * mpf
-            final_max = np.maximum(final_max, tot_mx)
-            final_min = np.minimum(final_min, tot_mn)
+            bm = tot_mx > final_max
+            final_max[bm] = tot_mx[bm]
+            win_combo_idx_max[bm] = ci_c
+            bn = tot_mn < final_min
+            final_min[bn] = tot_mn[bn]
+            win_combo_idx_min[bn] = ci_c
+        disjoint_combos_max = [combo_list[int(i)] if i >= 0 else () for i in win_combo_idx_max]
+        disjoint_combos_min = [combo_list[int(i)] if i >= 0 else () for i in win_combo_idx_min]
         win_sc_max = np.zeros(n_resp, dtype=int)
         win_sc_min = np.zeros(n_resp, dtype=int)
     else:
@@ -2252,6 +2263,47 @@ def analyze_3d_moving_load(
     governing: Dict[Tuple[int, str, str], dict] = {}
 
     def _gov_info(r_idx: int, extreme: str) -> dict:
+        if disjoint and sc_data:
+            combos_map = disjoint_combos_max if extreme == "max" else disjoint_combos_min
+            combo = combos_map[r_idx] if combos_map is not None else ()
+            if not combo:
+                return {
+                    "n_lanes": 0, "mpf": 1.0, "dla_auto": bool(dla_auto),
+                    "dla_override": case.dla_override,
+                    "dla_multiplier": float(eff_mult), "placements": [],
+                }
+            n_tot = sum(combo)
+            mpf = case.mpf_for(n_tot)
+            placements = []
+            for d, cnt in zip(sc_data, combo):
+                if cnt <= 0:
+                    continue
+                sc, _csmx, _csmn, ord_mx, ord_mn, _cnts = d
+                order = ord_mx[:cnt, r_idx] if extreme == "max" else ord_mn[:cnt, r_idx]
+                for idx_l in order:
+                    lt = int(sc.lane_tags[int(idx_l)])
+                    vt = int(sc.vehicle_tag)
+                    _, _, mmx, mmn = single_lane_cache[(lt, vt)]
+                    m = mmx if extreme == "max" else mmn
+                    placements.append({
+                        "lane_tag": lt,
+                        "lane_name": project.lanes[lt].name,
+                        "vehicle_tag": vt,
+                        "vehicle_name": project.vehicles[vt].name,
+                        "lead_m": float(m["lead"][r_idx]),
+                        "direction": "backward" if int(m["dir"][r_idx]) else "forward",
+                        "spacing_m": float(m["spacing"][r_idx]),
+                        "load_kind": "lane" if bool(m["is_lane"][r_idx]) else "truck",
+                        "scale_factor": float(sc.scale_factor) * case_scale,
+                    })
+            return {
+                "n_lanes": int(n_tot),
+                "mpf": float(mpf),
+                "dla_auto": bool(dla_auto),
+                "dla_override": case.dla_override,
+                "dla_multiplier": float(eff_mult),
+                "placements": placements,
+            }
         sci = int(win_sc_max[r_idx] if extreme == "max" else win_sc_min[r_idx])
         sc = subcases[sci]
         _smx, _smn, ord_mx, ord_mn, bn_mx, bn_mn = sc_evals[sci]
@@ -2320,7 +2372,7 @@ def analyze_3d_moving_load(
         dmn = [float(final_min[base + c]) for c in range(6)]
         disp_max[ntag] = dmx
         disp_min[ntag] = dmn
-        max_disp = max(max_disp, max(abs(x) for x in dmx), max(abs(x) for x in dmn))
+        max_disp = max(max_disp, max(abs(x) for x in dmx[:3]), max(abs(x) for x in dmn[:3]))
 
     reaction_max: Dict[int, List[float]] = {}
     reaction_min: Dict[int, List[float]] = {}
@@ -2445,7 +2497,7 @@ def export_governing_static_case(
             if not on or ax.load <= 0.0:
                 continue
             s_mm = max(0.0, min(lane.length, (lead_m - d_m) * 1000.0))
-            c_pt, t_vec, n_vec, _up = lane.sample_at_station(s_mm)
+            c_pt, t_vec, n_vec, _up = lane.shifted_sample_at_station(s_mm)
             axle_P = ax.load * truck_factor * sf
             wheels = (
                 [((c_pt[0] + half_g * n_vec[0],
@@ -2497,4 +2549,154 @@ def export_governing_static_case(
                             NodalLoad(next_nl_tag, int(ntag), cname, sc_v6)
                         )
                         next_nl_tag += 1
+
+        # Materialize lane UDL as equivalent point/nodal loads when lane load governs
+        if is_lane:
+            udl_w = float(getattr(veh, "lane_udl", 0.0) or 0.0)
+            if udl_w > 1e-6 and L_m > 1e-6:
+                n_seg = max(4, min(80, int(math.ceil(L_m))))
+                seg_m = L_m / n_seg
+                seg_P = udl_w * seg_m * sf
+                for si in range(n_seg):
+                    s_mm = (si + 0.5) * seg_m * 1000.0
+                    c_pt, t_vec, n_vec, _up = lane.shifted_sample_at_station(s_mm)
+                    wheels = (
+                        [((c_pt[0] + half_g * n_vec[0],
+                           c_pt[1] + half_g * n_vec[1],
+                           c_pt[2] + half_g * n_vec[2]), 0.5 * seg_P),
+                         ((c_pt[0] - half_g * n_vec[0],
+                           c_pt[1] - half_g * n_vec[1],
+                           c_pt[2] - half_g * n_vec[2]), 0.5 * seg_P)]
+                        if half_g > 1.0 else [(c_pt, seg_P)]
+                    )
+                    for w_xyz, w_P in wheels:
+                        tgt = wheel_load_transfer(
+                            project, w_xyz, t_vec, n_vec,
+                            mode=dist_mode,
+                            candidate_elements=cand_elems,
+                            ref_elements=lane.element_tags,
+                            _cache=t_cache,
+                        )
+                        for et, u_frac, bw in tgt.beam_points:
+                            val = -w_P * bw
+                            if abs(val) < 1e-6:
+                                continue
+                            e = project.elements.get(et)
+                            if e is None:
+                                continue
+                            if u_frac <= 1e-4:
+                                project.nodal_loads.append(
+                                    NodalLoad(next_nl_tag, int(e.nodes[0]), cname,
+                                              [0.0, 0.0, val, 0.0, 0.0, 0.0])
+                                )
+                                next_nl_tag += 1
+                            elif u_frac >= 1.0 - 1e-4:
+                                project.nodal_loads.append(
+                                    NodalLoad(next_nl_tag, int(e.nodes[1]), cname,
+                                              [0.0, 0.0, val, 0.0, 0.0, 0.0])
+                                )
+                                next_nl_tag += 1
+                            else:
+                                project.elem_loads.append(
+                                    ElementLoad(next_el_tag, et, cname,
+                                                kind="point", direction="Global Z",
+                                                value=val, position=u_frac)
+                                )
+                                next_el_tag += 1
+                        for ntag, v6 in tgt.nodal_loads:
+                            sc_v6 = [c * w_P for c in v6]
+                            if any(abs(c) > 1e-6 for c in sc_v6):
+                                project.nodal_loads.append(
+                                    NodalLoad(next_nl_tag, int(ntag), cname, sc_v6)
+                                )
+                                next_nl_tag += 1
     return cname
+
+
+def governing_truck_wheels(
+    project,
+    results: MovingLoad3DResults,
+    elem_tag: Optional[int] = None,
+    component: str = "My",
+    extreme: str = "max",
+) -> List[dict]:
+    """Return 3D wheel positions and factored axle loads for a governing placement."""
+    if elem_tag is None:
+        rows = results.envelope_summary_rows(component)
+        if not rows:
+            return []
+        elem_tag = int(rows[0]["elem"])
+    gov = results.governing.get((int(elem_tag), component, extreme))
+    if not gov or not gov.get("placements"):
+        return []
+
+    mpf = float(gov.get("mpf", 1.0))
+    dla_auto = bool(gov.get("dla_auto", True))
+    dla_override = gov.get("dla_override")
+    dla_mult = float(gov.get("dla_multiplier", 1.0))
+    out: List[dict] = []
+
+    for pl in gov["placements"]:
+        lane = project.lanes.get(int(pl["lane_tag"]))
+        veh = project.vehicles.get(int(pl["vehicle_tag"]))
+        if lane is None or veh is None:
+            continue
+        lead_m = float(pl["lead_m"])
+        is_rev = (pl.get("direction") == "backward")
+        sp_m = float(pl.get("spacing_m", 0.0))
+        is_lane = (pl.get("load_kind") == "lane")
+        sf = float(pl.get("scale_factor", 1.0)) * mpf
+
+        axles = [Axle(float(w), float(s)) for w, s in veh.axles]
+        raw_va = getattr(veh, "variable_axle", None)
+        var_idx = -1 if raw_va is None else int(raw_va)
+        if veh.name.upper().startswith("BCL") and var_idx < 0 and len(axles) >= 4:
+            var_idx = 2
+        if sp_m > 0 and 0 <= var_idx < len(axles) - 1:
+            axles[var_idx].spacing = sp_m
+        if is_rev:
+            axles = reverse_axles(axles)
+
+        L_m = lane.length / 1000.0
+        dists = [0.0]
+        for a in axles[:-1]:
+            dists.append(dists[-1] + a.spacing)
+        on_mask = [(-1e-6 <= lead_m - d <= L_m + 1e-6) for d in dists]
+        n_on = sum(1 for ok in on_mask if ok)
+        if is_lane:
+            tfac = float(getattr(veh, "lane_truck_factor", LANE_TRUCK_FACTOR))
+        elif dla_auto:
+            f3 = (len(axles) >= 3 and (all(on_mask[-3:]) if is_rev else all(on_mask[:3])))
+            tfac = 1.0 + truck_group_dla(n_on, f3) * dla_mult
+        else:
+            tfac = 1.0 + max(0.0, float(dla_override or 0.0)) * dla_mult
+
+        gauge = float(lane.wheel_spacing or getattr(veh, "wheel_gauge", 1800.0))
+        half_g = 0.5 * gauge
+        for ai, (ax, d_m, on) in enumerate(zip(axles, dists, on_mask)):
+            if not on or ax.load <= 0.0:
+                continue
+            s_mm = max(0.0, min(lane.length, (lead_m - d_m) * 1000.0))
+            c_pt, _t, n_vec, _up = lane.shifted_sample_at_station(s_mm)
+            axle_P = ax.load * tfac * sf
+            if half_g > 1.0:
+                p_l = (c_pt[0] + half_g * n_vec[0],
+                       c_pt[1] + half_g * n_vec[1],
+                       c_pt[2] + half_g * n_vec[2])
+                p_r = (c_pt[0] - half_g * n_vec[0],
+                       c_pt[1] - half_g * n_vec[1],
+                       c_pt[2] - half_g * n_vec[2])
+                out.append({
+                    "lane_tag": int(lane.tag), "lane_name": lane.name,
+                    "vehicle_name": veh.name, "axle": ai + 1,
+                    "load_kN": float(axle_P), "wheel_kN": float(0.5 * axle_P),
+                    "xyz": p_l, "pair_xyz": p_r, "load_kind": pl.get("load_kind", "truck"),
+                })
+            else:
+                out.append({
+                    "lane_tag": int(lane.tag), "lane_name": lane.name,
+                    "vehicle_name": veh.name, "axle": ai + 1,
+                    "load_kN": float(axle_P), "wheel_kN": float(axle_P),
+                    "xyz": c_pt, "pair_xyz": c_pt, "load_kind": pl.get("load_kind", "truck"),
+                })
+    return out

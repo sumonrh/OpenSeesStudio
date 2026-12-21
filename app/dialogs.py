@@ -560,52 +560,104 @@ class MeshShellDialog(BaseDialog):
         form = QFormLayout()
         self._mesh_form = form
         self.method = QComboBox()
+        self.method.addItem("Auto All-Quad — Any Polygon / Holes (Catmull-Clark)", "auto_quad")
+        self.method.addItem("Quad-Dominant Paving — Any Polygon / Holes", "paving_quad")
+        self.method.addItem("Constrained Delaunay Tri — Any Polygon / Holes", "delaunay_tri")
         self.method.addItem("Structured Quad — OpenSees block2D (nx × ny)", "block2d")
         self.method.addItem("Mapped Quad — OpenSees mesh('quad') (target size)", "mesh_quad")
         self.method.addItem("Unstructured Tri — OpenSees mesh('tri') Delaunay", "mesh_tri")
         self.method.addItem("Structured Tri — Diagonal-split (nx × ny)", "structured_tri")
+        self.method.addItem("Transfinite Coons Patch — Curved 4-Side (nx × ny)", "coons_patch")
+        self.method.setCurrentIndex(3)  # default Structured Quad (block2D) with ShellDKGQ
         self.shell_type = QComboBox()
         self.nx = int_spin(4, 1, 100)
         self.ny = int_spin(4, 1, 100)
         self.mesh_size = spin(UNITS.length(500.0), UNITS.length(5.0), UNITS.length(1e7),
                               UNITS.length_decimals, UNITS.length(100.0), UNITS.length_unit)
+        self.hole_kind = QComboBox()
+        self.hole_kind.addItem("No opening / hole", "none")
+        self.hole_kind.addItem("Rectangular opening", "rect")
+        self.hole_kind.addItem("Circular opening", "circle")
+        self.hole_cx = spin(UNITS.length(2000.0), -1e9, 1e9, UNITS.length_decimals, UNITS.length(250.0), UNITS.length_unit)
+        self.hole_cy = spin(UNITS.length(1500.0), -1e9, 1e9, UNITS.length_decimals, UNITS.length(250.0), UNITS.length_unit)
+        self.hole_w = spin(UNITS.length(800.0), UNITS.length(10.0), UNITS.length(1e7), UNITS.length_decimals, UNITS.length(100.0), UNITS.length_unit)
+        self.hole_h = spin(UNITS.length(600.0), UNITS.length(10.0), UNITS.length(1e7), UNITS.length_decimals, UNITS.length(100.0), UNITS.length_unit)
+        self.hole_r = spin(UNITS.length(400.0), UNITS.length(10.0), UNITS.length(1e7), UNITS.length_decimals, UNITS.length(100.0), UNITS.length_unit)
+        self.conform_beams = QCheckBox("Auto-split adjacent perimeter beams (eliminate hanging nodes)")
+        self.conform_beams.setChecked(True)
         form.addRow("Meshing method", self.method)
         form.addRow("Shell element", self.shell_type)
         form.addRow("Divisions nx", self.nx)
         form.addRow("Divisions ny", self.ny)
         form.addRow("Target mesh size", self.mesh_size)
+        form.addRow("Opening / hole", self.hole_kind)
+        hole_pos = QHBoxLayout()
+        hole_pos.addWidget(QLabel("cu")); hole_pos.addWidget(self.hole_cx)
+        hole_pos.addWidget(QLabel("cv")); hole_pos.addWidget(self.hole_cy)
+        self._hole_pos_row = QWidget(); self._hole_pos_row.setLayout(hole_pos)
+        hole_sz = QHBoxLayout()
+        hole_sz.addWidget(QLabel("w")); hole_sz.addWidget(self.hole_w)
+        hole_sz.addWidget(QLabel("h")); hole_sz.addWidget(self.hole_h)
+        self._hole_sz_row = QWidget(); self._hole_sz_row.setLayout(hole_sz)
+        form.addRow("Hole center", self._hole_pos_row)
+        form.addRow("Hole size (w × h)", self._hole_sz_row)
+        form.addRow("Hole radius", self.hole_r)
+        form.addRow("", self.conform_beams)
         self.body.addLayout(form)
 
         self._hint = hint("")
         self.body.addWidget(self._hint)
         self.mode_selected.toggled.connect(self._sync)
         self.method.currentIndexChanged.connect(self._sync)
+        self.hole_kind.currentIndexChanged.connect(self._sync)
         self._sync()
         self.buttons("Mesh Shell")
 
     def _sync(self) -> None:
         self.patch_box.setVisible(self.mode_new.isChecked())
         method = str(self.method.currentData() or "block2d")
-        is_tri = method in ("mesh_tri", "structured_tri")
-        uses_size = method in ("mesh_quad", "mesh_tri")
+        is_tri = method in ("mesh_tri", "structured_tri", "delaunay_tri")
+        uses_size = method in ("mesh_quad", "mesh_tri", "delaunay_tri", "paving_quad", "auto_quad")
+        supports_holes = self.mode_new.isChecked() and method in ("delaunay_tri", "paving_quad", "auto_quad")
+        hk = str(self.hole_kind.currentData() or "none") if supports_holes else "none"
 
         prev = self.shell_type.currentData()
         allowed = SHELL_TRI_TYPES if is_tri else SHELL_QUAD_TYPES
+        default_st = "ShellDKGT" if is_tri else "ShellDKGQ"
         self.shell_type.blockSignals(True)
         self.shell_type.clear()
         for key in allowed:
             self.shell_type.addItem(SHELL_LABELS[key], key)
-        idx = self.shell_type.findData(prev)
+        idx = self.shell_type.findData(prev if prev in allowed else default_st)
         self.shell_type.setCurrentIndex(idx if idx >= 0 else 0)
         self.shell_type.blockSignals(False)
 
         self._mesh_form.setRowVisible(self.nx, not uses_size)
         self._mesh_form.setRowVisible(self.ny, not uses_size)
         self._mesh_form.setRowVisible(self.mesh_size, uses_size)
-        if method == "block2d":
+        self._mesh_form.setRowVisible(self.hole_kind, supports_holes)
+        self._mesh_form.setRowVisible(self._hole_pos_row, supports_holes and hk != "none")
+        self._mesh_form.setRowVisible(self._hole_sz_row, supports_holes and hk == "rect")
+        self._mesh_form.setRowVisible(self.hole_r, supports_holes and hk == "circle")
+        if method == "auto_quad":
+            self._hint.setText(
+                "Guaranteed 100% conforming all-quad mesh (ShellDKGQ) for any concave polygon "
+                "with optional rectangular or circular openings.")
+        elif method == "paving_quad":
+            self._hint.setText(
+                "Quad-dominant paving built from constrained Delaunay triangulation "
+                "(supports arbitrary polygons and openings).")
+        elif method == "delaunay_tri":
+            self._hint.setText(
+                "Constrained Delaunay + Ruppert quality refinement with Laplacian smoothing "
+                "(supports arbitrary polygons and openings).")
+        elif method == "coons_patch":
+            self._hint.setText(
+                "Transfinite Coons patch interpolation for structured 4-sided planar or curved surfaces.")
+        elif method == "block2d":
             self._hint.setText(
                 "Uses OpenSees block2D to generate a structured nx × ny grid of "
-                "4-node quadrilateral shell elements (ShellMITC4, ShellDKGQ, or ShellNLDKGQ).")
+                "4-node quadrilateral shell elements (ShellDKGQ recommended with beams).")
         elif method == "mesh_quad":
             self._hint.setText(
                 "Uses OpenSees mesh('line') + mesh('quad') to generate mapped "
@@ -626,23 +678,38 @@ class MeshShellDialog(BaseDialog):
         oz = UNITS.length_base(self.oz.value())
         lu = UNITS.length_base(self.len_u.value())
         lv = UNITS.length_base(self.len_v.value())
-        if plane == "xy":
-            corners = [(ox, oy, oz), (ox + lu, oy, oz),
-                       (ox + lu, oy + lv, oz), (ox, oy + lv, oz)]
-        elif plane == "xz":
-            corners = [(ox, oy, oz), (ox + lu, oy, oz),
-                       (ox + lu, oy, oz + lv), (ox, oy, oz + lv)]
-        else:
-            corners = [(ox, oy, oz), (ox, oy + lu, oz),
-                       (ox, oy + lu, oz + lv), (ox, oy, oz + lv)]
+        def _pt(u_val: float, v_val: float):
+            if plane == "xy":
+                return (ox + u_val, oy + v_val, oz)
+            if plane == "xz":
+                return (ox + u_val, oy, oz + v_val)
+            return (ox, oy + u_val, oz + v_val)
+        corners = [_pt(0.0, 0.0), _pt(lu, 0.0), _pt(lu, lv), _pt(0.0, lv)]
+        holes = []
+        hk = str(self.hole_kind.currentData() or "none")
+        method = str(self.method.currentData() or "block2d")
+        if method in ("delaunay_tri", "paving_quad", "auto_quad") and hk != "none":
+            cu = UNITS.length_base(self.hole_cx.value())
+            cv = UNITS.length_base(self.hole_cy.value())
+            if hk == "rect":
+                hw = 0.5 * UNITS.length_base(self.hole_w.value())
+                hh = 0.5 * UNITS.length_base(self.hole_h.value())
+                holes.append([_pt(cu - hw, cv - hh), _pt(cu + hw, cv - hh),
+                              _pt(cu + hw, cv + hh), _pt(cu - hw, cv + hh)])
+            elif hk == "circle":
+                from .meshing import circle_polygon
+                r = UNITS.length_base(self.hole_r.value())
+                holes.append(circle_polygon(_pt(cu, cv), r, n_seg=16, plane=plane))
         return {
             "mode": "selected" if self.mode_selected.isChecked() else "new",
-            "method": str(self.method.currentData() or "block2d"),
-            "shell_type": str(self.shell_type.currentData() or "ShellMITC4"),
+            "method": method,
+            "shell_type": str(self.shell_type.currentData() or "ShellDKGQ"),
             "nx": int(self.nx.value()),
             "ny": int(self.ny.value()),
             "mesh_size": UNITS.length_base(self.mesh_size.value()),
             "corners": corners,
+            "holes": holes,
+            "conform_beams": bool(self.conform_beams.isChecked()),
             "mat": int(self.mat.currentData() or 1),
             "thickness": UNITS.length_base(self.thickness.value()),
         }
@@ -706,18 +773,31 @@ class MeshSolidDialog(BaseDialog):
         self.method.addItem("Structured Brick — OpenSees block3D (nx × ny × nz)", "block3d")
         self.method.addItem("Tetrahedral — 5-Tet Kuhn (FourNodeTetrahedron)", "tet_kuhn5")
         self.method.addItem("Tetrahedral — 6-Tet Freudenthal (FourNodeTetrahedron)", "tet_freudenthal6")
+        self.method.addItem("Polygonal 3D Tet — Delaunay Footprint Extruded", "poly_tet")
         self.solid_kind = QComboBox()
         for key in BRICK_KINDS:
             self.solid_kind.addItem(SOLID_LABELS[key], key)
         self.nx = int_spin(2, 1, 50)
         self.ny = int_spin(2, 1, 50)
         self.nz = int_spin(2, 1, 50)
+        self.bias_x = spin(1.0, 0.1, 10.0, 2, 0.2)
+        self.bias_y = spin(1.0, 0.1, 10.0, 2, 0.2)
+        self.bias_z = spin(1.0, 0.1, 10.0, 2, 0.2)
+        self.poly_mesh_size = spin(UNITS.length(600.0), UNITS.length(10.0), UNITS.length(1e7),
+                                   UNITS.length_decimals, UNITS.length(100.0), UNITS.length_unit)
         self.tet_levels = int_spin(1, 1, 3)
         form.addRow("Meshing method", self.method)
         form.addRow("Brick element", self.solid_kind)
         form.addRow("Divisions nx", self.nx)
         form.addRow("Divisions ny", self.ny)
         form.addRow("Divisions nz", self.nz)
+        bias_row = QHBoxLayout()
+        bias_row.addWidget(QLabel("X")); bias_row.addWidget(self.bias_x)
+        bias_row.addWidget(QLabel("Y")); bias_row.addWidget(self.bias_y)
+        bias_row.addWidget(QLabel("Z")); bias_row.addWidget(self.bias_z)
+        self._bias_row = QWidget(); self._bias_row.setLayout(bias_row)
+        form.addRow("Grading bias", self._bias_row)
+        form.addRow("Footprint mesh size", self.poly_mesh_size)
         form.addRow("Tet refinement levels (1→8)", self.tet_levels)
         self.body.addLayout(form)
 
@@ -733,13 +813,22 @@ class MeshSolidDialog(BaseDialog):
         self.block_box.setVisible(is_new)
         method = str(self.method.currentData() or "block3d")
         is_brick = method == "block3d"
+        is_poly_tet = method == "poly_tet"
         self._mesh_form.setRowVisible(self.solid_kind, is_brick)
+        self._mesh_form.setRowVisible(self.nx, not is_poly_tet)
+        self._mesh_form.setRowVisible(self.ny, not is_poly_tet)
+        self._mesh_form.setRowVisible(self.poly_mesh_size, is_poly_tet)
+        self._mesh_form.setRowVisible(self._bias_row, True)
         self._mesh_form.setRowVisible(
             self.tet_levels, (not is_new) and self._has_sel_tets)
         if is_brick:
             self._hint.setText(
-                "Uses OpenSees block3D to generate a structured nx × ny × nz mesh "
-                "of 8-node hexahedral elements (stdBrick, bbarBrick, or SSPbrick).")
+                "Uses OpenSees block3D (or graded hex grid when bias ≠ 1) to generate "
+                "8-node hexahedral elements (stdBrick, bbarBrick, or SSPbrick).")
+        elif is_poly_tet:
+            self._hint.setText(
+                "Triangulates the base footprint with Constrained Delaunay and sweeps "
+                "nz layers into conforming 3-tet prisms (positive volume enforced).")
         elif method == "tet_kuhn5":
             self._hint.setText(
                 "Decomposes each nx × ny × nz hexahedral cell with alternating "
@@ -769,9 +858,159 @@ class MeshSolidDialog(BaseDialog):
             "nx": int(self.nx.value()),
             "ny": int(self.ny.value()),
             "nz": int(self.nz.value()),
+            "bias_x": float(self.bias_x.value()),
+            "bias_y": float(self.bias_y.value()),
+            "bias_z": float(self.bias_z.value()),
+            "mesh_size": UNITS.length_base(self.poly_mesh_size.value()),
+            "dz": lz,
             "tet_levels": int(self.tet_levels.value()),
             "corners8": corners8,
             "mat": int(self.mat.currentData() or 1),
+        }
+
+
+class ExtrudeDialog(BaseDialog):
+    """Universal extrusion dialog: Nodes->Lines, Lines->Shells, Shells->Solids."""
+
+    def __init__(self, project: Project, sel_nodes: List[int], sel_elems: List[int],
+                 parent=None) -> None:
+        super().__init__("Extrude Entities", parent, 520)
+        self.project = project
+        self.sel_nodes = list(sel_nodes)
+        self.sel_lines = [t for t in sel_elems if t in project.elements and project.elements[t].kind in ("beam", "truss", "cable", "force_beam", "disp_beam")]
+        self.sel_shells = [t for t in sel_elems if t in project.elements and project.elements[t].kind == "shell"]
+
+        form = QFormLayout()
+        self._form = form
+        self.mode = QComboBox()
+        self.mode.addItem(f"Nodes → Lines (Beam / Truss / Cable)  [{len(self.sel_nodes)} sel]", "node_to_line")
+        self.mode.addItem(f"Lines → Shells / Plates  [{len(self.sel_lines)} sel]", "line_to_shell")
+        self.mode.addItem(f"Shells → Solids (Brick / Tet)  [{len(self.sel_shells)} sel]", "shell_to_solid")
+        if self.sel_shells:
+            self.mode.setCurrentIndex(2)
+        elif self.sel_lines:
+            self.mode.setCurrentIndex(1)
+        else:
+            self.mode.setCurrentIndex(0)
+
+        self.transform = QComboBox()
+        self.transform.addItem("Translate (linear sweep)", "translate")
+        self.transform.addItem("Revolve (circular arc around axis)", "revolve")
+
+        self.dx = spin(0.0, -1e9, 1e9, UNITS.length_decimals, UNITS.length(500.0), UNITS.length_unit)
+        self.dy = spin(0.0, -1e9, 1e9, UNITS.length_decimals, UNITS.length(500.0), UNITS.length_unit)
+        self.dz = spin(UNITS.length(2000.0), -1e9, 1e9, UNITS.length_decimals, UNITS.length(500.0), UNITS.length_unit)
+        t_row = QHBoxLayout()
+        t_row.addWidget(QLabel("ΔX")); t_row.addWidget(self.dx)
+        t_row.addWidget(QLabel("ΔY")); t_row.addWidget(self.dy)
+        t_row.addWidget(QLabel("ΔZ")); t_row.addWidget(self.dz)
+        self._trans_row = QWidget(); self._trans_row.setLayout(t_row)
+
+        self.ox = spin(0.0, -1e9, 1e9, UNITS.length_decimals, UNITS.length(500.0), UNITS.length_unit)
+        self.oy = spin(0.0, -1e9, 1e9, UNITS.length_decimals, UNITS.length(500.0), UNITS.length_unit)
+        self.oz = spin(0.0, -1e9, 1e9, UNITS.length_decimals, UNITS.length(500.0), UNITS.length_unit)
+        o_row = QHBoxLayout()
+        o_row.addWidget(QLabel("X")); o_row.addWidget(self.ox)
+        o_row.addWidget(QLabel("Y")); o_row.addWidget(self.oy)
+        o_row.addWidget(QLabel("Z")); o_row.addWidget(self.oz)
+        self._orig_row = QWidget(); self._orig_row.setLayout(o_row)
+
+        self.axis = QComboBox()
+        self.axis.addItem("+X axis", (1.0, 0.0, 0.0))
+        self.axis.addItem("+Y axis", (0.0, 1.0, 0.0))
+        self.axis.addItem("+Z axis", (0.0, 0.0, 1.0))
+        self.axis.setCurrentIndex(2)
+        self.angle_deg = spin(90.0, -360.0, 360.0, 1, 15.0, "°")
+        self.n_steps = int_spin(4, 1, 100)
+
+        self.mat = QComboBox()
+        for t, m in project.materials.items():
+            self.mat.addItem(f"{t}: {m.name}", t)
+        self.sec = QComboBox()
+        for t, s in project.sections.items():
+            self.sec.addItem(f"{t}: {s.name}", t)
+        self.line_kind = QComboBox()
+        for lbl, key in (("Beam (elasticBeamColumn)", "beam"), ("Truss", "truss"), ("Cable", "cable")):
+            self.line_kind.addItem(lbl, key)
+        self.shell_type = QComboBox()
+        for key in SHELL_QUAD_TYPES:
+            self.shell_type.addItem(SHELL_LABELS[key], key)
+        self.shell_type.setCurrentIndex(max(0, self.shell_type.findData("ShellDKGQ")))
+        self.thickness = spin(UNITS.length(200.0), UNITS.length(1.0), UNITS.length(10000.0),
+                              UNITS.length_decimals, UNITS.length(25.0), UNITS.length_unit)
+        self.solid_kind = QComboBox()
+        for key in BRICK_KINDS + ("tet",):
+            self.solid_kind.addItem(SOLID_LABELS[key], key)
+        self.remove_source = QCheckBox("Delete source elements after extruding")
+
+        form.addRow("Extrude type", self.mode)
+        form.addRow("Path", self.transform)
+        form.addRow("Total offset", self._trans_row)
+        form.addRow("Axis origin", self._orig_row)
+        form.addRow("Revolve axis", self.axis)
+        form.addRow("Total angle", self.angle_deg)
+        form.addRow("Steps / layers", self.n_steps)
+        form.addRow("Material", self.mat)
+        form.addRow("Section", self.sec)
+        form.addRow("Line type", self.line_kind)
+        form.addRow("Shell type", self.shell_type)
+        form.addRow("Thickness", self.thickness)
+        form.addRow("Solid type", self.solid_kind)
+        form.addRow("", self.remove_source)
+        self.body.addLayout(form)
+        self.body.addWidget(hint(
+            "Note: For Translate, Total offset is divided evenly across Steps / layers."))
+        self.mode.currentIndexChanged.connect(self._sync)
+        self.transform.currentIndexChanged.connect(self._sync)
+        self._sync()
+        self.buttons("Extrude")
+
+    def _sync(self) -> None:
+        m = str(self.mode.currentData() or "line_to_shell")
+        rev = (self.transform.currentData() == "revolve")
+        self._form.setRowVisible(self._trans_row, not rev)
+        self._form.setRowVisible(self._orig_row, rev)
+        self._form.setRowVisible(self.axis, rev)
+        self._form.setRowVisible(self.angle_deg, rev)
+        self._form.setRowVisible(self.sec, m == "node_to_line")
+        self._form.setRowVisible(self.line_kind, m == "node_to_line")
+        self._form.setRowVisible(self.shell_type, m == "line_to_shell")
+        self._form.setRowVisible(self.thickness, m == "line_to_shell")
+        self._form.setRowVisible(self.solid_kind, m == "shell_to_solid")
+        self.remove_source.setVisible(m != "node_to_line")
+
+    def spec(self) -> dict:
+        m = str(self.mode.currentData() or "line_to_shell")
+        n_steps = max(1, int(self.n_steps.value()))
+        total_dx = UNITS.length_base(self.dx.value())
+        total_dy = UNITS.length_base(self.dy.value())
+        total_dz = UNITS.length_base(self.dz.value())
+        # extrude_entities uses per-step (dx,dy,dz) for node/line, total (dx,dy,dz) for shell_to_solid
+        if m != "shell_to_solid":
+            step_dx, step_dy, step_dz = total_dx / n_steps, total_dy / n_steps, total_dz / n_steps
+        else:
+            step_dx, step_dy, step_dz = total_dx, total_dy, total_dz
+        return {
+            "mode": m,
+            "transform": str(self.transform.currentData() or "translate"),
+            "dx": step_dx,
+            "dy": step_dy,
+            "dz": step_dz,
+            "n_steps": n_steps,
+            "revolve_origin": (UNITS.length_base(self.ox.value()),
+                               UNITS.length_base(self.oy.value()),
+                               UNITS.length_base(self.oz.value())),
+            "revolve_axis": tuple(self.axis.currentData() or (0.0, 0.0, 1.0)),
+            "angle_deg": float(self.angle_deg.value()),
+            "mat": int(self.mat.currentData() or 1),
+            "sec": int(self.sec.currentData() or 1),
+            "line_kind": str(self.line_kind.currentData() or "beam"),
+            "shell_type": str(self.shell_type.currentData() or "ShellDKGQ"),
+            "thickness": UNITS.length_base(self.thickness.value()),
+            "solid_kind": str(self.solid_kind.currentData() or "brick"),
+            "remove_source": bool(self.remove_source.isChecked()),
+            "node_tags": list(self.sel_nodes),
+            "elem_tags": list(self.sel_shells if m == "shell_to_solid" else self.sel_lines),
         }
 
 
@@ -794,7 +1033,7 @@ class SupportDialog(BaseDialog):
 
         quick = QHBoxLayout()
         for text, code in (("Fixed", [1] * 6), ("Pinned", [1, 1, 1, 0, 0, 0]),
-                           ("Roller Z", [1, 1, 0, 0, 0, 0]), ("Clear", [0] * 6)):
+                           ("Roller Z", [0, 0, 1, 0, 0, 0]), ("Clear", [0] * 6)):
             b = QPushButton(text)
             b.clicked.connect(lambda _=False, c=code: [cb.setChecked(bool(v)) for cb, v in zip(self.boxes, c)])
             quick.addWidget(b)
@@ -2443,7 +2682,9 @@ class LoadCaseDialog(BaseDialog):
     def _reload(self) -> None:
         self.table.setRowCount(len(self.cases))
         for i, c in enumerate(self.cases.values()):
-            self.table.setItem(i, 0, QTableWidgetItem(c.name))
+            it = QTableWidgetItem(c.name)
+            it.setData(Qt.UserRole, c.name)
+            self.table.setItem(i, 0, it)
             combo = QComboBox()
             combo.addItems(LOADCASE_KINDS)
             combo.setCurrentText(c.kind if c.kind in LOADCASE_KINDS else "Other")
@@ -2466,18 +2707,19 @@ class LoadCaseDialog(BaseDialog):
 
     def collect(self) -> Dict[str, LoadCase]:
         out: Dict[str, LoadCase] = {}
-        new_names: List[str] = []
+        rename_map: Dict[str, str] = {}
         for i in range(self.table.rowCount()):
             name_item = self.table.item(i, 0)
             if not name_item or not name_item.text().strip():
                 continue
             name = name_item.text().strip()
-            new_names.append(name)
+            orig = name_item.data(Qt.UserRole)
+            if isinstance(orig, str) and orig and orig != name:
+                rename_map[orig] = name
             combo = self.table.cellWidget(i, 1)
             note = self.table.item(i, 2).text() if self.table.item(i, 2) else ""
             out[name] = LoadCase(name, combo.currentText() if combo else "Other", note)
-        if len(new_names) == len(self.original_names):
-            self.rename_map = {o: n for o, n in zip(self.original_names, new_names) if o != n}
+        self.rename_map = rename_map
         return out
 
 
@@ -2514,15 +2756,33 @@ class ComboDialog(BaseDialog):
         add.clicked.connect(self._add)
         rem = QPushButton("Delete")
         rem.clicked.connect(self._remove)
-        b.addWidget(add); b.addWidget(rem); b.addStretch(1)
+        s6 = QPushButton("Generate S6-19 Bridge Combos")
+        s6.clicked.connect(self._generate_s6_19_bridge)
+        b.addWidget(add); b.addWidget(rem); b.addWidget(s6); b.addStretch(1)
         self.body.addLayout(b)
-        self.body.addWidget(hint("Factors may be negative. Combinations are applied as "
-                                 "the sum of the factored cases."))
+        self.body.addWidget(hint("Factors may be negative. Check Include (or enter a non-zero factor) "
+                                 "to include each load case."))
         self.name.textChanged.connect(self._store)
         self.kind.currentTextChanged.connect(self._store)
-        self.table.itemChanged.connect(self._store)
+        self.table.itemChanged.connect(self._on_table_item_changed)
         self._reload()
         self.buttons("Save")
+
+    def _generate_s6_19_bridge(self) -> None:
+        from . import opsgen
+        dead = "DL" if "DL" in self.project.cases else next(iter(self.project.cases), "DL")
+        lmax = "LL Max" if "LL Max" in self.project.cases else ""
+        lmin = "LL Min" if "LL Min" in self.project.cases else ""
+        if not lmax and not lmin:
+            # Offer creating with placeholder LL Max / LL Min if live load cases exist
+            lmax = "LL Max"
+            lmin = "LL Min"
+        created = opsgen.generate_bridge_s6_19_combos(
+            self.project, dead_case=dead, live_max=lmax, live_min=lmin
+        )
+        for combo in created:
+            self.combos[combo.name] = copy.deepcopy(combo)
+        self._reload()
 
     def _reload(self) -> None:
         self.list.blockSignals(True)
@@ -2545,10 +2805,30 @@ class ComboDialog(BaseDialog):
         cases = list(self.project.cases)
         self.table.setRowCount(len(cases))
         for i, case in enumerate(cases):
-            self.table.setItem(i, 0, QTableWidgetItem(case))
+            c_item = QTableWidgetItem(case)
+            c_item.setFlags(Qt.ItemIsEnabled | Qt.ItemIsSelectable)
+            self.table.setItem(i, 0, c_item)
             self.table.setItem(i, 1, QTableWidgetItem(fmt(factors.get(case, 0.0), 3)))
-            self.table.setItem(i, 2, QTableWidgetItem("Yes" if case in factors else ""))
+            chk = QTableWidgetItem("")
+            chk.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable | Qt.ItemIsSelectable)
+            chk.setCheckState(Qt.Checked if case in factors else Qt.Unchecked)
+            self.table.setItem(i, 2, chk)
         self._loading = False
+
+    def _on_table_item_changed(self, item: QTableWidgetItem) -> None:
+        if self._loading:
+            return
+        if item.column() == 1:
+            try:
+                val = float(item.text())
+            except (TypeError, ValueError):
+                val = 0.0
+            chk = self.table.item(item.row(), 2)
+            if chk is not None:
+                self._loading = True
+                chk.setCheckState(Qt.Checked if abs(val) > 1e-12 else Qt.Unchecked)
+                self._loading = False
+        self._store()
 
     def _store(self) -> None:
         if self._loading:
@@ -2556,13 +2836,22 @@ class ComboDialog(BaseDialog):
         row = self.list.currentRow()
         if not (0 <= row < len(self._keys)):
             return
-        c = self.combos[self._keys[row]]
-        c.name = self.name.text().strip() or c.name
+        old_key = self._keys[row]
+        c = self.combos[old_key]
+        new_name = self.name.text().strip() or c.name
+        if new_name != old_key and new_name not in self.combos:
+            del self.combos[old_key]
+            c.name = new_name
+            self.combos[new_name] = c
+            self._keys[row] = new_name
+        else:
+            c.name = new_name
         c.kind = self.kind.currentText()
         factors = []
         for i in range(self.table.rowCount()):
             case = self.table.item(i, 0).text()
-            include = (self.table.item(i, 2).text().strip().lower() in ("yes", "y", "1", "true", "✓"))
+            chk = self.table.item(i, 2)
+            include = (chk is not None and chk.checkState() == Qt.Checked)
             try:
                 f = float(self.table.item(i, 1).text())
             except (TypeError, ValueError):
@@ -2675,7 +2964,12 @@ class ElementLoadDialog(BaseDialog):
         self._form = form
         self.case = QComboBox(); self.case.addItems(list(project.cases))
         self.kind = QComboBox()
-        self.kind.addItems(["Uniform load", "Trapezoidal load", "Point load"])
+        self.kind.addItems(["Uniform load", "Trapezoidal load", "Point load", "Area pressure (shell)"])
+        if selected and all(
+            t in project.elements and project.elements[t].kind == "shell"
+            for t in selected
+        ):
+            self.kind.setCurrentIndex(3)
         self.direction = QComboBox(); self.direction.addItems(LOAD_DIRECTIONS)
         self.value = spin(0.0, UNITS.dist(-1e9), UNITS.dist(1e9), 2,
                           UNITS.dist(1.0), UNITS.dist_unit)
@@ -2724,21 +3018,35 @@ class ElementLoadDialog(BaseDialog):
         i = self.kind.currentIndex()
         is_trap = i == 1
         is_point = i == 2
-        unit = UNITS.force_unit if is_point else UNITS.dist_unit
-        self.value.setSuffix(" " + unit)
-        self.value2.setSuffix(" " + unit)
-        if is_point:
+        is_area = i == 3
+        if is_area:
+            unit = UNITS.stress_unit
+            self.value.setSuffix(" " + unit)
+            self.value2.setSuffix(" " + unit)
+            self._value_label.setText("Pressure p")
+            self._hint.setText(
+                f"Shell surface pressure units are {UNITS.stress_unit} (positive along element normal).")
+        elif is_point:
+            unit = UNITS.force_unit
+            self.value.setSuffix(" " + unit)
+            self.value2.setSuffix(" " + unit)
             self._value_label.setText("Point load P")
             self._hint.setText(
                 f"Point load units are {UNITS.force_unit} along the chosen "
                 "local/global direction at relative position x/L "
                 "(0 = start node, 1 = end node).")
         elif is_trap:
+            unit = UNITS.dist_unit
+            self.value.setSuffix(" " + unit)
+            self.value2.setSuffix(" " + unit)
             self._value_label.setText("Start load w1")
             self._hint.setText(
                 f"Trapezoidal load varies linearly from w1 (start node) to w2 "
                 f"(end node) in {UNITS.dist_unit} along the chosen direction.")
         else:
+            unit = UNITS.dist_unit
+            self.value.setSuffix(" " + unit)
+            self.value2.setSuffix(" " + unit)
             self._value_label.setText("Load w")
             self._hint.setText(
                 f"Uniform load units are {UNITS.dist_unit} along the chosen "
@@ -2746,18 +3054,23 @@ class ElementLoadDialog(BaseDialog):
                 f"{fmt(UNITS.dist(0.01), 5)} {UNITS.dist_unit}.")
         self.value2.setEnabled(is_trap)
         self.position.setEnabled(is_point)
+        self.direction.setEnabled(not is_area)
         self._form.setRowVisible(self.value2, is_trap)
         self._form.setRowVisible(self.position, is_point)
+        self._form.setRowVisible(self.direction, not is_area)
 
     def spec(self) -> dict:
         i = self.kind.currentIndex()
-        if i == 2:
+        if i == 3:
+            value = UNITS.stress_base(self.value.value())
+            value2 = 0.0
+        elif i == 2:
             value = UNITS.force_base(self.value.value())
             value2 = UNITS.force_base(self.value2.value())
         else:
             value = UNITS.dist_base(self.value.value())
             value2 = UNITS.dist_base(self.value2.value())
-        return {"kind": {0: "uniform", 1: "uniform", 2: "point"}[i],
+        return {"kind": {0: "uniform", 1: "uniform", 2: "point", 3: "uniform"}[i],
                 "trapezoid": i == 1,
                 "direction": self.direction.currentText(),
                 "value": value,

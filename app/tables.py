@@ -374,7 +374,19 @@ class TablesDialog(QDialog):
               fmt(u.length(s.tf), u.length_decimals), fmt(u.area(s.A), 6),
               fmt(u.inertia(s.Iy), 9), fmt(u.inertia(s.Iz), 9), fmt(u.inertia(s.J), 9)]
              for s in p.sections.values()],
-            {1: 150, 2: 90})
+            {1: 150, 2: 90},
+            new_row=lambda t: [
+                max((int(t.item(r, 0).text()) for r in range(t.rowCount())
+                     if t.item(r, 0) and t.item(r, 0).text().strip().isdigit()), default=0) + 1,
+                "New section", "Rectangle",
+                fmt(u.length(300.0), u.length_decimals),
+                fmt(u.length(600.0), u.length_decimals),
+                fmt(u.length(400.0), u.length_decimals),
+                fmt(u.length(12.0), u.length_decimals),
+                fmt(u.length(10.0), u.length_decimals),
+                fmt(u.length(15.0), u.length_decimals),
+                "", "", "", "",
+            ])
         self.page_cases = TablePage(
             ["Name", "Type", "Note"],
             [[c.name, c.kind, c.note] for c in p.cases.values()],
@@ -493,7 +505,7 @@ class TablesDialog(QDialog):
         for row in self.page_supports.rows():
             t = tag(row[0], "Supports")
             if t not in nodes:
-                errors.append(f"Supports: node {t} does not exist")
+                # Ignore stale support rows for nodes removed in the Nodes tab
                 continue
             flags = []
             invalid = []
@@ -563,6 +575,10 @@ class TablesDialog(QDialog):
                 s.catalog, s.designation, s.family = (old.catalog, old.designation,
                                                       old.family)
                 s.cy, s.cz = old.cy, old.cz
+                if old.outline_outer:
+                    s.outline_outer = [list(pt) for pt in old.outline_outer]
+                if old.outline_inner:
+                    s.outline_inner = [list(pt) for pt in old.outline_inner]
             else:
                 s.catalog, s.designation, s.family = "Custom", "", ""
                 s.compute()
@@ -612,7 +628,8 @@ class TablesDialog(QDialog):
                                   old.behavior if old else "",
                                   dict(old.device) if (old and old.kind == kind) else {},
                                   old.integration if old else "Lobatto",
-                                  old.integration_points if old else 5)
+                                  old.integration_points if old else 5,
+                                  shell_type=old.shell_type if old else "ShellDKGQ")
 
         # ---- cases -----------------------------------------------------
         cases: Dict[str, LoadCase] = {}

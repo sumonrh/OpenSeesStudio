@@ -54,14 +54,15 @@ from app import (groundmotion, hinge_catalog, live_load as live_load_engine,
                  renumber as renumber_engine, tcl, wizards)
 from app import (aluminum_design, concrete_design, section_property,
                  steel_design, timber_design)
-from app.model import (BRICK_KINDS, BoundaryConstraint, CSA_S6_19_MPF, Element,  # noqa: E402
-                       ElementLoad, GroundMotionRecord, HingeDefinition, Lane,
+from app.model import (BRICK_KINDS, BoundaryConstraint, CSA_S6_19_MPF, DEVICE_KINDS,  # noqa: E402
+                       Element, ElementLoad, GroundMotionRecord, HingeDefinition, Lane,
                        LiveLoadCase, LiveLoadSubCase, LoadCase, LoadCombination,
                        Material, NodalLoad, Node, Project, ResponseSpectrumCase,
                        SHELL_QUAD_TYPES, SHELL_TRI_TYPES, SHELL_TYPES,
                        SOLID_KINDS, Section, SpringSupport, TET_KINDS,
                        TimeHistoryCase, Vehicle, default_project,
                        flip_solid_nodes)
+from app.version import APP_VERSION  # noqa: E402
 from mcp_server.gui import GuiClient  # noqa: E402
 
 # --------------------------------------------------------------------------- #
@@ -78,6 +79,8 @@ class State:
         self.time_history: Optional[opsgen.TimeHistoryResults] = None
         self.spectrum: Optional[opsgen.ResponseSpectrumResults] = None
         self.live_load: Optional[dict] = None
+        self.moving_load_3d: Optional[live_load_engine.MovingLoad3DResults] = None
+        self.static_cache: Dict[str, opsgen.StaticResults] = {}
         self.steel_design: Optional[steel_design.SteelDesignResults] = None
         self.aluminum_design: Optional[aluminum_design.AluminumDesignResults] = None
         self.concrete_design: Optional[concrete_design.ConcreteDesignResults] = None
@@ -91,7 +94,7 @@ STATE = State()
 SUPPORT_PRESETS = {
     "fixed": [True] * 6,
     "pinned": [True, True, True, False, False, False],
-    "roller_z": [True, True, False, False, False, False],
+    "roller_z": [False, False, True, False, False, False],
     "roller_x": [False, True, True, False, False, False],
     "free": [False] * 6,
 }
@@ -227,14 +230,23 @@ def _sync_gui(fit: bool = False) -> None:
         STATE.gui.close()
 
 
-def _changed(label: str, sync: bool = True) -> dict:
+def _clear_results() -> None:
     STATE.static = None
     STATE.modal = None
     STATE.pushover = None
     STATE.time_history = None
     STATE.spectrum = None
     STATE.live_load = None
+    STATE.moving_load_3d = None
+    STATE.static_cache.clear()
     STATE.steel_design = None
+    STATE.aluminum_design = None
+    STATE.concrete_design = None
+    STATE.timber_design = None
+
+
+def _changed(label: str, sync: bool = True) -> dict:
+    _clear_results()
     if sync:
         _sync_gui()
     return {"ok": True, "action": label}
@@ -263,7 +275,7 @@ def _modal_payload(res: opsgen.ModalResults, mode: int = 1) -> dict:
 server = MCPServer(
     name="opensees-studio",
     title="OpenSees Studio",
-    version="1.0.23-alpha",
+    version=APP_VERSION,
     instructions=(
         "OpenSees Studio is a graphical model generator and analysis GUI for "
         "OpenSees. Use these tools to build structural models and analyse them.\n\n"
@@ -312,10 +324,7 @@ def project_new(title: str = "Untitled") -> dict:
     STATE.project = default_project()
     STATE.project.title = title
     STATE.path = ""
-    STATE.static = None
-    STATE.modal = None
-    STATE.live_load = None
-    STATE.steel_design = None
+    _clear_results()
     STATE.synced_nodes = 0
     _sync_gui(fit=True)
     return _summary()
@@ -331,10 +340,7 @@ def project_open(path: str) -> dict:
     STATE.project = Project.load(str(p))
     STATE.project.title = STATE.project.title or p.stem
     STATE.path = str(p)
-    STATE.static = None
-    STATE.modal = None
-    STATE.live_load = None
-    STATE.steel_design = None
+    _clear_results()
     STATE.synced_nodes = 0
     _sync_gui(fit=True)
     return _summary()
@@ -464,7 +470,7 @@ def copy_nodes(tags: List[int], delta: List[float], count: int = 1,
                 new_tag, e.kind, [mapping[n] for n in e.nodes], e.mat, e.sec,
                 list(e.vecxz) if e.vecxz else None, e.thickness, e.group,
                 e.behavior, dict(e.device), e.integration,
-                e.integration_points)
+                e.integration_points, shell_type=e.shell_type)
             new_elems.append(new_tag)
     _changed(f"copy {len(tags)} node(s) x{count}")
     return {"ok": True, "nodes": new_nodes, "elements": new_elems}
@@ -530,7 +536,7 @@ def mirror_nodes(tags: List[int], plane: str = "YZ", copy: bool = True,
             new_tag, e.kind, nodes, e.mat, e.sec,
             list(e.vecxz) if e.vecxz else None, e.thickness, e.group,
             e.behavior, dict(e.device), e.integration,
-            e.integration_points)
+            e.integration_points, shell_type=e.shell_type)
         new_elems.append(new_tag)
     _changed(f"mirror {len(tags)} node(s)")
     return {"ok": True, "nodes": new_nodes, "elements": new_elems}
@@ -549,6 +555,16 @@ def delete_nodes(tags: List[int]) -> dict:
         _p().nodes.pop(t, None)
     _p().nodal_loads = [l for l in _p().nodal_loads if l.node in _p().nodes]
     _p().elem_loads = [l for l in _p().elem_loads if l.elem in _p().elements]
+    _p().hinge_assignments = {
+        t: h for t, h in _p().hinge_assignments.items()
+        if t in _p().elements and h in _p().hinge_defs}
+    _p().springs = {t: s for t, s in _p().springs.items() if s.node in _p().nodes}
+    _p().constraints = [
+        c for c in _p().constraints
+        if c.master in _p().nodes and all(s in _p().nodes for s in c.slaves)]
+    for ln in _p().lanes.values():
+        ln.element_tags = [t for t in ln.element_tags if t in _p().elements]
+        ln.distribution_elements = [t for t in ln.distribution_elements if t in _p().elements]
     _changed(f"delete {len(tags)} node(s)")
     return {"ok": True, "deleted_nodes": list(tags), "deleted_elements": removed_el}
 
@@ -563,28 +579,24 @@ def add_elements(kind: str, node_tags: List[int], material: int = 1,
                  thickness: float = 100.0, behavior: str = "",
                  integration: str = "Lobatto",
                  integration_points: int = 5,
-                 shell_type: str = "ShellMITC4",
-                 intersect_nodes: bool = False) -> dict:
-    """Create elements. kind = beam | truss | cable | shell | force_beam | disp_beam | brick | bbar_brick | ssp_brick | tet.
+                 shell_type: str = "ShellDKGQ",
+                 intersect_nodes: bool = False,
+                 device: Optional[Dict[str, Any]] = None) -> dict:
+    """Create elements. kind = beam | truss | cable | shell | force_beam | disp_beam | brick | bbar_brick | ssp_brick | tet | bearing | isolator | damper.
 
     For beam/truss/cable/force_beam/disp_beam, 3+ node tags create a chain
     between consecutive nodes; set intersect_nodes=True to automatically split
     each drawn segment at any existing intermediate nodes lying along it.
-    For shell, shell_type = ShellMITC4 | ShellDKGQ | ShellNLDKGQ (4 nodes per
-    shell) or ShellDKGT | ShellNLDKGT (3 nodes per triangular shell).
-    For tet, tags are taken in groups of four. For brick/bbar_brick/ssp_brick,
-    tags are taken in groups of eight.
-    vecxz is the beam local z axis; omit for automatic (global Z, or global X
-    for vertical members). behavior is '', tension or compression for truss
-    elements; cable elements are always tension-only corotTruss elements.
-    Nonlinear frame members use a fibre section and the selected beam
-    integration (Lobatto, Legendre, NewtonCotes or Radau).
+    For shell, shell_type = ShellDKGQ (default) | ShellMITC4 | ShellNLDKGQ (4 nodes)
+    or ShellDKGT | ShellNLDKGT (3 nodes).
+    For brick/bbar_brick/ssp_brick, 8 nodes are automatically ordered into positive volume.
+    For bearing/isolator/damper, pass the optional ``device`` parameter dict.
     """
     kind = kind.lower()
     if kind not in ("beam", "truss", "cable", "shell",
-                    "force_beam", "disp_beam", *SOLID_KINDS):
+                    "force_beam", "disp_beam", *SOLID_KINDS, *DEVICE_KINDS):
         raise ValueError("kind must be beam, truss, cable, shell, force_beam, "
-                         "disp_beam, brick, bbar_brick, ssp_brick or tet.")
+                         "disp_beam, brick, bbar_brick, ssp_brick, tet, bearing, isolator or damper.")
     if behavior not in ("", "tension", "compression"):
         raise ValueError("behavior must be '', tension or compression.")
     if behavior and kind != "truss":
@@ -597,9 +609,9 @@ def add_elements(kind: str, node_tags: List[int], material: int = 1,
     if kind == "shell" and shell_type not in SHELL_TYPES:
         raise ValueError(f"shell_type must be one of {SHELL_TYPES}.")
     _require_nodes(node_tags)
-    if material not in _p().materials:
+    if kind not in DEVICE_KINDS and material not in _p().materials:
         raise ValueError(f"Unknown material {material}. Available: {list(_p().materials)}")
-    if kind not in SOLID_KINDS and section not in _p().sections:
+    if kind not in SOLID_KINDS and kind not in DEVICE_KINDS and section not in _p().sections:
         raise ValueError(f"Unknown section {section}. Available: {list(_p().sections)}")
     sec_tag = section if section in _p().sections else next(iter(_p().sections), 1)
     vx = None
@@ -621,6 +633,10 @@ def add_elements(kind: str, node_tags: List[int], material: int = 1,
         if not node_tags or len(node_tags) % 4 != 0:
             raise ValueError("Tetrahedron elements need node tags in groups of four.")
         groups = [node_tags[i:i + 4] for i in range(0, len(node_tags), 4)]
+    elif kind in DEVICE_KINDS:
+        if len(node_tags) != 2:
+            raise ValueError(f"{kind} device requires exactly 2 node tags.")
+        groups = [[int(node_tags[0]), int(node_tags[1])]]
     else:
         if len(node_tags) < 2:
             raise ValueError("A beam or truss needs at least two nodes.")
@@ -639,16 +655,19 @@ def add_elements(kind: str, node_tags: List[int], material: int = 1,
     for group in groups:
         if len(set(group)) != len(group):
             raise ValueError("An element cannot reference the same node twice.")
-        if kind in TET_KINDS:
+        if kind in BRICK_KINDS and len(group) == 8:
+            group = meshing.auto_order_brick_nodes(_p(), group)
+        elif kind in TET_KINDS:
             probe = Element(0, kind, group, material, sec_tag)
             if _p().element_signed_volume(probe) < 0.0:
                 group = flip_solid_nodes(kind, group)
         tag = _p().next_element()
         _p().elements[tag] = Element(tag, kind, group, material, sec_tag, vx,
                                      thickness, behavior=behavior,
+                                     device=dict(device) if device else {},
                                      integration=integration,
                                      integration_points=int(integration_points),
-                                     shell_type=shell_type if kind == "shell" else "ShellMITC4")
+                                     shell_type=shell_type if kind == "shell" else "ShellDKGQ")
         created.append(tag)
     _changed(f"add {len(created)} element(s)")
     return {"ok": True, "elements": created, "kind": kind}
@@ -665,8 +684,13 @@ def list_elements() -> List[dict]:
 @_locked
 def update_element(tag: int, material: Optional[int] = None,
                    section: Optional[int] = None,
-                   vecxz: Optional[List[float]] = None) -> dict:
-    """Change an element's material, section or local-z axis."""
+                   vecxz: Optional[List[float]] = None,
+                   shell_type: Optional[str] = None,
+                   thickness: Optional[float] = None,
+                   behavior: Optional[str] = None,
+                   group: Optional[str] = None,
+                   device: Optional[Dict[str, Any]] = None) -> dict:
+    """Change an element's material, section, local-z axis, shell_type, thickness, behavior, group, or device."""
     e = _p().elements.get(tag)
     if e is None:
         raise ValueError(f"Unknown element {tag}.")
@@ -680,6 +704,18 @@ def update_element(tag: int, material: Optional[int] = None,
         e.sec = section
     if vecxz is not None:
         e.vecxz = [float(v) for v in vecxz]
+    if shell_type is not None:
+        if shell_type not in SHELL_TYPES:
+            raise ValueError(f"shell_type must be one of {SHELL_TYPES}.")
+        e.shell_type = shell_type
+    if thickness is not None:
+        e.thickness = float(thickness)
+    if behavior is not None:
+        e.behavior = str(behavior)
+    if group is not None:
+        e.group = str(group)
+    if device is not None:
+        e.device = dict(device)
     _changed(f"update element {tag}")
     return _element_json(e)
 
@@ -692,6 +728,12 @@ def delete_elements(tags: List[int]) -> dict:
     for t in tags:
         _p().elements.pop(t, None)
     _p().elem_loads = [l for l in _p().elem_loads if l.elem in _p().elements]
+    _p().hinge_assignments = {
+        t: h for t, h in _p().hinge_assignments.items()
+        if t in _p().elements and h in _p().hinge_defs}
+    for ln in _p().lanes.values():
+        ln.element_tags = [t for t in ln.element_tags if t in _p().elements]
+        ln.distribution_elements = [t for t in ln.distribution_elements if t in _p().elements]
     _changed(f"delete {len(tags)} element(s)")
     return {"ok": True, "deleted": list(tags)}
 
@@ -708,6 +750,10 @@ def _replace_geometry() -> Project:
     p.hinge_assignments.clear()
     p.springs.clear()
     p.constraints.clear()
+    p.lanes.clear()
+    p.live_load_cases.clear()
+    p.self_weight.clear()
+    _clear_results()
     return p
 
 
@@ -789,13 +835,39 @@ def generate_bridge(spans: int = 3, span_length: float = 30000.0,
                     width: float = 12000.0, girders: int = 5,
                     cross_spacing: float = 5000.0, material: int = 2,
                     girder_section: int = 2, cross_section: int = 2,
+                    span_lengths: Optional[List[float]] = None,
+                    skew_deg: float = 0.0,
+                    crest_sag_mm: float = 0.0,
+                    overhang_mm: float = 0.0,
+                    include_deck: bool = False,
+                    deck_thickness: float = 225.0,
+                    deck_shell_type: str = "ShellDKGQ",
+                    auto_live_load: bool = False,
+                    num_lanes: int = 2,
+                    vehicle_preset: str = "CL-625",
+                    generate_combos: bool = False,
                     replace: bool = True) -> dict:
-    """Generate a multi-span girder bridge grillage with pier supports."""
+    """Generate a multi-span girder bridge grillage (or composite ShellDKGQ deck bridge) with optional skew, vertical curve, auto traffic lanes, and CSA S6-19 combos."""
+    g_count = max(1, int(girders))
+    if replace:
+        _p().title = "Girder Bridge"
     return _wizard_result("bridge", {
-        "kind": "bridge", "mat": material, "spans": int(spans),
-        "span_length": float(span_length), "width": float(width),
-        "girders": int(girders), "cross_spacing": float(cross_spacing),
-        "girder_sec": girder_section, "cross_sec": cross_section}, replace)
+        "kind": "bridge", "mat": material, "spans": max(1, int(spans)),
+        "span_length": float(span_length),
+        "span_lengths": [float(v) for v in span_lengths] if span_lengths else None,
+        "width": float(width),
+        "girders": g_count, "cross_spacing": float(cross_spacing),
+        "girder_sec": girder_section, "cross_sec": cross_section,
+        "skew_deg": float(skew_deg), "crest_sag_mm": float(crest_sag_mm),
+        "overhang_mm": float(overhang_mm),
+        "include_deck": bool(include_deck),
+        "deck_thickness": float(deck_thickness),
+        "deck_shell_type": str(deck_shell_type or "ShellDKGQ"),
+        "auto_live_load": bool(auto_live_load),
+        "num_lanes": max(1, int(num_lanes)),
+        "vehicle_preset": str(vehicle_preset or "CL-625"),
+        "generate_combos": bool(generate_combos),
+    }, replace)
 
 
 @server.tool()
@@ -863,43 +935,44 @@ def intersect_elements(tags: List[int]) -> dict:
 @_locked
 def mesh_shell(tags: Optional[List[int]] = None,
                corners: Optional[List[List[float]]] = None,
+               polygon: Optional[List[List[float]]] = None,
+               holes: Optional[List[List[List[float]]]] = None,
+               mid_edges: Optional[List[Optional[List[float]]]] = None,
                plane: str = "xy",
                origin: Optional[List[float]] = None,
                width: float = 4000.0,
                height: float = 3000.0,
                method: str = "block2d",
-               shell_type: str = "ShellMITC4",
+               shell_type: str = "ShellDKGQ",
                nx: int = 4, ny: int = 4,
+               bias_x: float = 1.0, bias_y: float = 1.0,
                mesh_size: float = 500.0,
+               conform_beams: bool = False,
                material: int = 1,
                thickness: float = 200.0) -> dict:
-    """Mesh existing shell elements or generate a new meshed shell patch using OpenSees.
+    """Mesh existing shell elements or generate a new meshed shell patch.
 
-    Methods:
-      - 'block2d': OpenSees block2D structured quad mesh (nx x ny) -> ShellMITC4 | ShellDKGQ | ShellNLDKGQ
-      - 'mesh_quad': OpenSees mesh('quad') mapped quad mesh (mesh_size) -> ShellMITC4 | ShellDKGQ | ShellNLDKGQ
-      - 'mesh_tri': OpenSees mesh('tri') Delaunay triangular mesh (mesh_size) -> ShellDKGT | ShellNLDKGT
-      - 'structured_tri': structured nx x ny diagonal-split triangular mesh -> ShellDKGT | ShellNLDKGT
-
-    Pass ``tags`` to refine existing shell element(s) in place, or omit ``tags``
-    to generate a new patch from ``corners`` ([[x,y,z], ...]) or ``plane`` +
-    ``origin`` + ``width`` + ``height`` (mm).
+    Methods: block2d, mesh_quad, mesh_tri, structured_tri, auto_quad, paving_quad,
+    delaunay_tri (supports concave polygons & holes), coons_patch (curved mid_edges & bias).
     """
-    if method not in ("block2d", "mesh_quad", "mesh_tri", "structured_tri"):
-        raise ValueError("method must be block2d, mesh_quad, mesh_tri, or structured_tri.")
-    if method in ("mesh_tri", "structured_tri"):
+    valid_methods = ("block2d", "mesh_quad", "mesh_tri", "structured_tri",
+                     "auto_quad", "paving_quad", "delaunay_tri", "coons_patch")
+    if method not in valid_methods:
+        raise ValueError(f"method must be one of {valid_methods}.")
+    if method in ("mesh_tri", "structured_tri", "delaunay_tri"):
         if shell_type not in SHELL_TRI_TYPES:
             shell_type = "ShellDKGT"
     else:
         if shell_type not in SHELL_QUAD_TYPES:
-            shell_type = "ShellMITC4"
+            shell_type = "ShellDKGQ"
 
     p = _p()
     if tags:
         _require_elements(tags)
         new_nodes, replaced, new_elems = meshing.mesh_selected_shells(
             p, [int(t) for t in tags], method=method, nx=int(nx), ny=int(ny),
-            mesh_size=float(mesh_size), shell_type=shell_type)
+            mesh_size=float(mesh_size), shell_type=shell_type,
+            conform_beams=bool(conform_beams))
         _changed(f"mesh {len(replaced)} shell(s) into {len(new_elems)}")
         return {
             "ok": True,
@@ -908,11 +981,14 @@ def mesh_shell(tags: Optional[List[int]] = None,
             "created_nodes": new_nodes,
             "replaced_elements": replaced,
             "created_elements": new_elems,
+            "quality": meshing.check_mesh_quality(p),
         }
 
     if material not in p.materials:
         raise ValueError(f"Unknown material {material}. Available: {list(p.materials)}")
-    if corners is not None:
+    if polygon is not None:
+        pts = [_point(pt, "polygon vertex") for pt in polygon]
+    elif corners is not None:
         pts = [_point(pt, "corner") for pt in corners]
     else:
         ox, oy, oz = _point(origin, "origin") if origin is not None else (0.0, 0.0, 0.0)
@@ -926,11 +1002,16 @@ def mesh_shell(tags: Optional[List[int]] = None,
             pts = [(ox, oy, oz), (ox, oy + lu, oz), (ox, oy + lu, oz + lv), (ox, oy, oz + lv)]
         else:
             raise ValueError("plane must be xy, xz, or yz.")
+    hole_loops = [[_point(pt, "hole vertex") for pt in loop] for loop in holes] if holes else None
+    mid_pts = [(_point(pt, "mid_edge") if pt is not None else None) for pt in mid_edges] if mid_edges else None
     sec = next(iter(p.sections), 1)
     new_nodes, new_elems = meshing.generate_shell_mesh(
         p, pts, method=method, nx=int(nx), ny=int(ny),
         mesh_size=float(mesh_size), mat=int(material),
-        thickness=float(thickness), shell_type=shell_type, sec=sec)
+        thickness=float(thickness), shell_type=shell_type, sec=sec,
+        holes=hole_loops, mid_edges=mid_pts,
+        conform_beams=bool(conform_beams),
+        bias_x=float(bias_x), bias_y=float(bias_y))
     _changed(f"mesh shell ({method}): {len(new_elems)} element(s)")
     return {
         "ok": True,
@@ -939,6 +1020,7 @@ def mesh_shell(tags: Optional[List[int]] = None,
         "created_nodes": new_nodes,
         "replaced_elements": [],
         "created_elements": new_elems,
+        "quality": meshing.check_mesh_quality(p),
     }
 
 
@@ -951,32 +1033,71 @@ def mesh_solid(tags: Optional[List[int]] = None,
                method: str = "block3d",
                solid_kind: str = "brick",
                nx: int = 2, ny: int = 2, nz: int = 2,
+               bias_x: float = 1.0, bias_y: float = 1.0, bias_z: float = 1.0,
                tet_levels: int = 1,
+               source_shells: Optional[List[int]] = None,
+               polygon: Optional[List[List[float]]] = None,
+               holes: Optional[List[List[List[float]]]] = None,
+               mesh_size: float = 500.0,
+               dx: float = 0.0, dy: float = 0.0, dz: float = 1000.0,
+               remove_source: bool = False,
                material: int = 1) -> dict:
-    """Mesh existing solid elements or generate a new 3D solid mesh using OpenSees.
+    """Mesh existing solid elements or generate a 3D solid mesh.
 
-    Methods:
-      - 'block3d': OpenSees block3D hexahedral brick mesh -> brick (stdBrick) | bbar_brick (bbarBrick) | ssp_brick (SSPbrick)
-      - 'tet_kuhn5': 5-tet alternating Kuhn decomposition into FourNodeTetrahedron
-      - 'tet_freudenthal6': 6-tet Freudenthal decomposition into FourNodeTetrahedron
-
-    Pass ``tags`` to refine selected brick and/or tetrahedron elements in place
-    (selected tetrahedra use 1->8 Bey refinement for ``tet_levels`` passes), or
-    omit ``tags`` to generate a new 3D solid mesh from 8 ``corners`` or
-    ``origin`` + ``lx``, ``ly``, ``lz`` (mm).
+    Methods: block3d, tet_kuhn5, tet_freudenthal6, sweep (from source_shells),
+    poly_tet (extrude arbitrary polygon + optional holes into conforming tets).
     """
-    if method not in ("block3d", "tet_kuhn5", "tet_freudenthal6"):
-        raise ValueError("method must be block3d, tet_kuhn5, or tet_freudenthal6.")
-    if solid_kind not in BRICK_KINDS:
+    valid_methods = ("block3d", "tet_kuhn5", "tet_freudenthal6", "sweep", "poly_tet")
+    if method not in valid_methods:
+        raise ValueError(f"method must be one of {valid_methods}.")
+    if solid_kind not in BRICK_KINDS and solid_kind != "tet":
         solid_kind = "brick"
 
     p = _p()
+    sec = next(iter(p.sections), 1)
+    if method == "sweep":
+        if not source_shells:
+            raise ValueError("source_shells is required for method='sweep'.")
+        _require_elements(source_shells)
+        new_nodes, new_elems = meshing.sweep_shells_to_solids(
+            p, [int(t) for t in source_shells],
+            dx=float(dx), dy=float(dy), dz=float(dz),
+            n_layers=max(1, int(nz)), solid_kind=solid_kind,
+            mat=int(material), sec=sec, bias=float(bias_z),
+            remove_source=bool(remove_source))
+        _changed(f"sweep solids: {len(new_elems)} element(s)")
+        return {
+            "ok": True, "method": method, "solid_kind": solid_kind,
+            "created_nodes": new_nodes, "replaced_elements": [],
+            "created_elements": new_elems,
+            "quality": meshing.check_mesh_quality(p),
+        }
+
+    if method == "poly_tet":
+        if not polygon or len(polygon) < 3:
+            raise ValueError("polygon (>= 3 vertices) is required for method='poly_tet'.")
+        poly_pts = [_point(pt, "polygon vertex") for pt in polygon]
+        hole_loops = [[_point(pt, "hole vertex") for pt in loop] for loop in holes] if holes else None
+        new_nodes, new_elems = meshing.extrude_polygon_to_tets(
+            p, poly_pts, holes=hole_loops, mesh_size=float(mesh_size),
+            dx=float(dx), dy=float(dy), dz=float(dz),
+            n_layers=max(1, int(nz)), mat=int(material), sec=sec,
+            bias=float(bias_z))
+        _changed(f"poly_tet solids: {len(new_elems)} element(s)")
+        return {
+            "ok": True, "method": method, "solid_kind": "tet",
+            "created_nodes": new_nodes, "replaced_elements": [],
+            "created_elements": new_elems,
+            "quality": meshing.check_mesh_quality(p),
+        }
+
     if tags:
         _require_elements(tags)
         new_nodes, replaced, new_elems = meshing.mesh_selected_solids(
             p, [int(t) for t in tags], method=method,
             nx=int(nx), ny=int(ny), nz=int(nz),
-            solid_kind=solid_kind, tet_levels=int(tet_levels))
+            solid_kind=solid_kind if solid_kind in BRICK_KINDS else "brick",
+            tet_levels=int(tet_levels))
         _changed(f"mesh {len(replaced)} solid(s) into {len(new_elems)}")
         return {
             "ok": True,
@@ -985,6 +1106,7 @@ def mesh_solid(tags: Optional[List[int]] = None,
             "created_nodes": new_nodes,
             "replaced_elements": replaced,
             "created_elements": new_elems,
+            "quality": meshing.check_mesh_quality(p),
         }
 
     if material not in p.materials:
@@ -995,17 +1117,18 @@ def mesh_solid(tags: Optional[List[int]] = None,
             raise ValueError("corners must contain exactly 8 [x, y, z] points.")
     else:
         ox, oy, oz = _point(origin, "origin") if origin is not None else (0.0, 0.0, 0.0)
-        dx, dy, dz = float(lx), float(ly), float(lz)
+        ddx, ddy, ddz = float(lx), float(ly), float(lz)
         pts8 = [
-            (ox, oy, oz), (ox + dx, oy, oz),
-            (ox + dx, oy + dy, oz), (ox, oy + dy, oz),
-            (ox, oy, oz + dz), (ox + dx, oy, oz + dz),
-            (ox + dx, oy + dy, oz + dz), (ox, oy + dy, oz + dz),
+            (ox, oy, oz), (ox + ddx, oy, oz),
+            (ox + ddx, oy + ddy, oz), (ox, oy + ddy, oz),
+            (ox, oy, oz + ddz), (ox + ddx, oy, oz + ddz),
+            (ox + ddx, oy + ddy, oz + ddz), (ox, oy + ddy, oz + ddz),
         ]
-    sec = next(iter(p.sections), 1)
     new_nodes, new_elems = meshing.generate_solid_mesh(
         p, pts8, method=method, nx=int(nx), ny=int(ny), nz=int(nz),
-        mat=int(material), solid_kind=solid_kind, sec=sec)
+        mat=int(material),
+        solid_kind=solid_kind if solid_kind in BRICK_KINDS else "brick",
+        sec=sec, bias_x=float(bias_x), bias_y=float(bias_y), bias_z=float(bias_z))
     _changed(f"mesh solid ({method}): {len(new_elems)} element(s)")
     return {
         "ok": True,
@@ -1014,7 +1137,58 @@ def mesh_solid(tags: Optional[List[int]] = None,
         "created_nodes": new_nodes,
         "replaced_elements": [],
         "created_elements": new_elems,
+        "quality": meshing.check_mesh_quality(p),
     }
+
+
+@server.tool()
+@_locked
+def extrude_entities(
+    mode: str = "line_to_shell",
+    node_tags: Optional[List[int]] = None,
+    elem_tags: Optional[List[int]] = None,
+    transform: str = "translate",
+    dx: float = 0.0, dy: float = 0.0, dz: float = 1000.0,
+    n_steps: int = 1,
+    revolve_origin: Optional[List[float]] = None,
+    revolve_axis: Optional[List[float]] = None,
+    angle_deg: float = 90.0,
+    material: int = 1,
+    section: int = 1,
+    line_kind: str = "beam",
+    shell_type: str = "ShellDKGQ",
+    thickness: float = 200.0,
+    solid_kind: str = "brick",
+    remove_source: bool = False,
+) -> dict:
+    """Universal extrusion/revolve tool: node_to_line, line_to_shell, or shell_to_solid."""
+    p = _p()
+    ro = _point(revolve_origin, "revolve_origin") if revolve_origin else (0.0, 0.0, 0.0)
+    ra = _point(revolve_axis, "revolve_axis") if revolve_axis else (0.0, 0.0, 1.0)
+    new_nodes, new_elems = meshing.extrude_entities(
+        p, mode=mode,
+        node_tags=[int(t) for t in node_tags] if node_tags else None,
+        elem_tags=[int(t) for t in elem_tags] if elem_tags else None,
+        transform=transform, dx=float(dx), dy=float(dy), dz=float(dz),
+        n_steps=max(1, int(n_steps)), revolve_origin=ro, revolve_axis=ra,
+        angle_deg=float(angle_deg), mat=int(material), sec=int(section),
+        line_kind=line_kind, shell_type=shell_type, thickness=float(thickness),
+        solid_kind=solid_kind, remove_source=bool(remove_source))
+    _changed(f"extrude {mode}: {len(new_elems)} element(s)")
+    return {
+        "ok": True,
+        "mode": mode,
+        "created_nodes": new_nodes,
+        "created_elements": new_elems,
+        "quality": meshing.check_mesh_quality(p),
+    }
+
+
+@server.tool()
+@_locked
+def check_mesh_quality(tol: float = 2.0) -> dict:
+    """Inspect shell/solid aspect ratios, angles, warpage, inverted solids, duplicate/hanging nodes, and unrestrained solid components."""
+    return {"ok": True, **meshing.check_mesh_quality(_p(), tol=float(tol))}
 
 
 # --------------------------------------------------------------------------- #
@@ -1289,10 +1463,6 @@ def moment_curvature(section: str = "rectangular",
     return payload
 
 
-    """List the material library."""
-    return [dict(m.__dict__) for m in _p().materials.values()]
-
-
 # --------------------------------------------------------------------------- #
 # properties
 # --------------------------------------------------------------------------- #
@@ -1305,9 +1475,10 @@ def list_materials() -> List[dict]:
 
 @server.tool()
 @_locked
-def add_material(name: str, kind: str = "Elastic", E: float = 200.0,
-                 nu: float = 0.3, rho: float = 7.85e-9, fy: float = 0.350,
-                 b: float = 0.01, fc: float = 0.035,
+def add_material(name: str, kind: str = "Elastic", E: Optional[float] = None,
+                 nu: Optional[float] = None, rho: Optional[float] = None,
+                 fy: Optional[float] = None, b: Optional[float] = None,
+                 fc: Optional[float] = None,
                  category: str = "", fu: float = 0.0,
                  ft: float = 0.0, eps_su: float = 0.0,
                  alloy: str = "", fwy: float = 0.0, fwu: float = 0.0,
@@ -1324,22 +1495,28 @@ def add_material(name: str, kind: str = "Elastic", E: float = 200.0,
         m = create_material_template(tag, category, name=name)
         if kind and kind != "Elastic":
             m.kind = kind
-        if E != 200.0:
-            m.E = E
-        if nu != 0.3:
-            m.nu = nu
-        if rho != 7.85e-9:
-            m.rho = rho
-        if fy != 0.350:
-            m.fy = fy
+        if E is not None:
+            m.E = float(E)
+        if nu is not None:
+            m.nu = float(nu)
+        if rho is not None:
+            m.rho = float(rho)
+        if fy is not None:
+            m.fy = float(fy)
         if fu > 0.0:
             m.fu = fu
-        if b != 0.01:
-            m.b = b
-        if fc != 0.035:
-            m.fc = fc
+        if b is not None:
+            m.b = float(b)
+        if fc is not None:
+            m.fc = float(fc)
     else:
-        m = Material(tag, name, kind, E, nu, rho, fy, b, fc,
+        m = Material(tag, name, kind,
+                     200.0 if E is None else float(E),
+                     0.3 if nu is None else float(nu),
+                     7.85e-9 if rho is None else float(rho),
+                     0.350 if fy is None else float(fy),
+                     0.01 if b is None else float(b),
+                     0.035 if fc is None else float(fc),
                      fu=fu if fu > 0.0 else 0.480)
     if ft > 0.0:
         m.ft = ft
@@ -1349,7 +1526,7 @@ def add_material(name: str, kind: str = "Elastic", E: float = 200.0,
         spec_al = aluminum_design.ALUMINUM_ALLOYS.get(alloy)
         m.alloy = alloy
         if spec_al is not None:
-            m.fy = spec_al.Fy * 1e-3 if fy == 0.350 else m.fy
+            m.fy = spec_al.Fy * 1e-3 if fy is None else m.fy
             m.fu = spec_al.Fu * 1e-3 if fu == 0.0 else m.fu
             m.fwy = spec_al.Fwy * 1e-3
             m.fwu = spec_al.Fwu * 1e-3
@@ -1874,10 +2051,14 @@ def update_lane(tag: int, name: Optional[str] = None,
         if len(start) != 3:
             raise ValueError("Lane start must be [x, y, z] in mm.")
         lane.start = tuple(float(v) for v in start)
+        lane.points = []
+        lane.element_tags = []
     if end is not None:
         if len(end) != 3:
             raise ValueError("Lane end must be [x, y, z] in mm.")
         lane.end = tuple(float(v) for v in end)
+        lane.points = []
+        lane.element_tags = []
     if offset is not None:
         lane.offset = float(offset)
     if width is not None:
@@ -2032,20 +2213,49 @@ def set_settings(static_steps: Optional[float] = None,
         p.settings["modal_modes"] = int(modal_modes)
     if mass_from_density is not None:
         p.settings["mass_from_density"] = bool(mass_from_density)
+    _changed("update analysis settings")
     return {"ok": True, "settings": dict(p.settings)}
 
 
 @server.tool()
 @_locked
-def add_load_combination(name: str, factors: Dict[str, float]) -> dict:
-    """Create a load combination, e.g. {"DL": 1.4, "LL": 1.6}."""
+def add_load_combination(name: str, factors: Dict[str, float],
+                         kind: str = "Linear") -> dict:
+    """Create a load combination (kind = Linear | SRSS | ABS | Envelope), e.g. {"DL": 1.2, "LL Max": 1.7}."""
     if not factors:
         raise ValueError("factors is empty.")
     for case in factors:
         _require_case(case)
-    _p().combos[name] = LoadCombination(name, [(c, float(f)) for c, f in factors.items()])
-    _changed(f"add combination {name}")
-    return {"ok": True, "combinations": {n: dict(c.factors) for n, c in _p().combos.items()}}
+    _p().combos[name] = LoadCombination(
+        name, [(c, float(f)) for c, f in factors.items()], kind=str(kind or "Linear"))
+    STATE.static_cache.pop(name, None)
+    _sync_gui()
+    return {"ok": True, "combinations": {n: {"kind": c.kind, "factors": dict(c.factors)}
+                                         for n, c in _p().combos.items()}}
+
+
+@server.tool()
+@_locked
+def generate_bridge_s6_19_combos(
+    dead_case: str = "DL",
+    live_max: str = "LL Max",
+    live_min: str = "LL Min",
+    wearing_case: Optional[str] = None,
+    wind_case: Optional[str] = None,
+) -> dict:
+    """Generate standard CSA S6-19 Table 3.1 bridge load combinations (including DL + LL Max/Min)."""
+    created = opsgen.generate_bridge_s6_19_combos(
+        _p(), dead_case=dead_case, live_max=live_max, live_min=live_min,
+        wearing_case=wearing_case, wind_case=wind_case)
+    for c in created:
+        STATE.static_cache.pop(c.name, None)
+    _sync_gui()
+    return {
+        "ok": True,
+        "count": len(created),
+        "combinations": [{"name": c.name, "kind": c.kind, "factors": dict(c.factors)}
+                         for c in created],
+    }
 
 
 @server.tool()
@@ -2072,17 +2282,18 @@ def check_model() -> dict:
 def run_static(scenario: str = "") -> dict:
     """Run a static analysis for a load case or combination and return a summary."""
     name = _scene(scenario)
-    res = opsgen.run_static(_p(), name)
+    res = opsgen.run_static(_p(), name, static_cache=STATE.static_cache,
+                            moving_load_3d=STATE.moving_load_3d)
     STATE.static = res
-    STATE.modal = None
-    STATE.pushover = STATE.time_history = STATE.spectrum = None
+    STATE.static_cache[name] = res
     STATE.project.settings["last_case"] = name
     if STATE.gui.connected:
         try:
             STATE.gui.call("show_static", _static_payload(res), timeout=20.0)
         except Exception:               # noqa: BLE001
             STATE.gui.close()
-    peak = max(res.displacements, key=lambda t: max(abs(v) for v in res.displacements[t]),
+    peak = max(res.displacements,
+               key=lambda t: max((abs(v) for v in res.displacements[t][:3]), default=0.0),
                default=0)
     return {"ok": True, "scenario": name, "max_disp_mm": res.max_disp,
             "max_disp_node": peak,
@@ -2184,10 +2395,9 @@ def import_tcl(path: str) -> dict:
     if not project.nodes and not project.elements:
         raise ValueError("No model commands were found in the Tcl file.")
     STATE.project = project
-    STATE.static = STATE.modal = None
-    STATE.pushover = STATE.time_history = STATE.spectrum = None
-    STATE.steel_design = None
-    _changed(f"import Tcl {source.name}", sync=True)
+    _clear_results()
+    STATE.synced_nodes = 0
+    _sync_gui(fit=True)
     return {"ok": True, "path": str(source), **info}
 
 
@@ -2770,6 +2980,15 @@ def run_moving_load_3d(
     )
     p.live_load_cases[case.name] = case
     res = live_load_engine.analyze_3d_moving_load(p, case)
+    for cname in ("LL Max", "LL Min", "LL All"):
+        if cname not in p.cases:
+            p.cases[cname] = LoadCase(cname, "Live")
+    max_sr = res.max_static_results()
+    min_sr = res.min_static_results()
+    STATE.moving_load_3d = res
+    STATE.static_cache["LL Max"] = max_sr
+    STATE.static_cache["LL Min"] = min_sr
+    STATE.static_cache["LL All"] = max_sr
 
     exported_case = None
     if export_governing_component:
@@ -2780,9 +2999,9 @@ def run_moving_load_3d(
             component=str(export_governing_component),
             extreme=str(export_governing_extreme or "max"),
         )
-        _changed(f"3D moving load {case.name} + exported {exported_case}")
+        _sync_gui()
     else:
-        _changed(f"3D moving load {case.name}")
+        _sync_gui()
 
     def _top(comp: str) -> List[dict]:
         rows = res.envelope_summary_rows(comp)[:max(1, int(top_n))]
@@ -2798,20 +3017,99 @@ def run_moving_load_3d(
             for r in rows
         ]
 
+    top_reactions = []
+    for ntag in sorted(set(res.reaction_max) | set(res.reaction_min)):
+        rmx = res.reaction_max.get(ntag, [0.0] * 6)
+        rmn = res.reaction_min.get(ntag, [0.0] * 6)
+        top_reactions.append({
+            "node": ntag,
+            "fz_max": rmx[2], "fz_min": rmn[2],
+            "fx_max": rmx[0], "fx_min": rmn[0],
+            "fy_max": rmx[1], "fy_min": rmn[1],
+            "abs_fz": max(abs(rmx[2]), abs(rmn[2])),
+        })
+    top_reactions.sort(key=lambda r: r["abs_fz"], reverse=True)
+
     return {
         "ok": True,
         "case_name": res.case_name,
         "summary": res.summary(),
         "max_disp_mm": res.max_disp,
         "lanes": res.lane_summaries,
-        "top_My_kNmm": _top("My"),
+        "top_Fx_kN": _top("Fx"),
+        "top_Vy_kN": _top("Vy"),
         "top_Vz_kN": _top("Vz"),
         "top_Mx_kNmm": _top("Mx"),
+        "top_My_kNmm": _top("My"),
+        "top_Mz_kNmm": _top("Mz"),
+        "top_reactions": top_reactions[:max(1, int(top_n))],
         "reactions_max": {str(k): v for k, v in res.reaction_max.items()},
         "reactions_min": {str(k): v for k, v in res.reaction_min.items()},
         "exported_static_case": exported_case,
         "units": {"length": "mm", "force": "kN", "moment": "kN*mm"},
     }
+
+
+@server.tool()
+@_locked
+def get_moving_load_results(component: str = "My", top_n: int = 20,
+                            elem_tag: Optional[int] = None,
+                            extreme: str = "max") -> dict:
+    """Return 3D moving-load envelope results (and optional governing truck wheel coordinates)."""
+    res = STATE.moving_load_3d
+    if res is None:
+        raise ValueError("No 3D moving-load results. Call run_moving_load_3d first.")
+    rows = res.envelope_summary_rows(component)[:max(1, int(top_n))]
+    out: Dict[str, Any] = {
+        "ok": True,
+        "case_name": res.case_name,
+        "component": component,
+        "max_disp_mm": res.max_disp,
+        "rows": rows,
+        "reactions_max": {str(k): v for k, v in res.reaction_max.items()},
+        "reactions_min": {str(k): v for k, v in res.reaction_min.items()},
+        "displacements_max": {str(k): v for k, v in res.disp_max.items()},
+        "displacements_min": {str(k): v for k, v in res.disp_min.items()},
+    }
+    if elem_tag is not None:
+        out["governing_wheels"] = live_load_engine.governing_truck_wheels(
+            _p(), res, elem_tag=int(elem_tag), component=component, extreme=extreme)
+    return out
+
+
+@server.tool()
+@_locked
+def export_governing_static_case(elem_tag: Optional[int] = None,
+                                 component: str = "My",
+                                 extreme: str = "max",
+                                 case_name: Optional[str] = None) -> dict:
+    """Materialize a governing truck placement from the latest 3D moving-load run as a static LoadCase."""
+    res = STATE.moving_load_3d
+    if res is None:
+        raise ValueError("No 3D moving-load results. Call run_moving_load_3d first.")
+    cname = live_load_engine.export_governing_static_case(
+        _p(), res, elem_tag=(None if elem_tag is None else int(elem_tag)),
+        component=component, extreme=extreme, case_name=case_name)
+    _sync_gui()
+    return {"ok": True, "case_name": cname}
+
+
+@server.tool()
+@_locked
+def list_live_load_cases() -> List[dict]:
+    """List all saved moving-load cases."""
+    return [c.to_dict() for c in _p().live_load_cases.values()]
+
+
+@server.tool()
+@_locked
+def delete_live_load_case(name: str) -> dict:
+    """Delete a saved moving-load case by name."""
+    if name not in _p().live_load_cases:
+        raise ValueError(f"Unknown live-load case '{name}'.")
+    del _p().live_load_cases[name]
+    _sync_gui()
+    return {"ok": True, "deleted": name}
 
 
 # --------------------------------------------------------------------------- #
@@ -3244,17 +3542,22 @@ def run_steel_design_s6_19(
         cantilever_load_height=str(cantilever_load_height or "tension_flange"),
         dodec_bend_radius_mm=float(dodec_bend_radius_mm),
     )
-    res = steel_design.run_csa_s6_19_check(_p(), cfg)
+    res = steel_design.run_csa_s6_19_check(
+        _p(), cfg, static_cache=STATE.static_cache,
+        moving_load_3d=STATE.moving_load_3d)
     STATE.steel_design = res
 
     if push_to_gui and STATE.gui.connected:
-        STATE.gui.call("show_design_ratios", {
-            "show": True,
-            "show_labels": True,
-            "title": "CSA S6-19",
-            "ratios": {str(t): r.governing.max_dc for t, r in res.elements.items()},
-            "statuses": {str(t): r.status for t, r in res.elements.items()},
-        })
+        try:
+            STATE.gui.call("show_design_ratios", {
+                "show": True,
+                "show_labels": True,
+                "title": "CSA S6-19",
+                "ratios": {str(t): r.governing.max_dc for t, r in res.elements.items()},
+                "statuses": {str(t): r.status for t, r in res.elements.items()},
+            })
+        except Exception:               # noqa: BLE001
+            STATE.gui.close()
 
     top = sorted(res.elements.values(), key=lambda r: -r.governing.max_dc)[:10]
     return {
@@ -3362,25 +3665,41 @@ def get_steel_design_results(
 
 @server.tool()
 @_locked
-def gui_show_design_ratios(show: bool = True, show_labels: bool = True) -> dict:
-    """Show or hide CSA S6-19 D/C ratio colors and labels in the attached GUI."""
+def gui_show_design_ratios(show: bool = True, show_labels: bool = True,
+                           discipline: str = "steel") -> dict:
+    """Show or hide CSA S6-19 D/C ratio colors and labels in the attached GUI (steel|aluminum|concrete|timber)."""
     if not STATE.gui.connected:
         raise ValueError("No GUI attached. Call gui_connect first.")
     if not show:
-        STATE.gui.call("show_design_ratios", {"show": False})
+        try:
+            STATE.gui.call("show_design_ratios", {"show": False})
+        except Exception:               # noqa: BLE001
+            STATE.gui.close()
         return {"ok": True, "showing": False}
-    if STATE.steel_design is None:
-        raise ValueError("No steel design results. Call run_steel_design_s6_19 first.")
-    res = STATE.steel_design
-    STATE.gui.call("show_design_ratios", {
-        "show": True,
-        "show_labels": bool(show_labels),
-        "title": "CSA S6-19",
-        "ratios": {str(t): r.governing.max_dc for t, r in res.elements.items()},
-        "statuses": {str(t): r.status for t, r in res.elements.items()},
-    })
-    return {"ok": True, "showing": True, "elements": len(res.elements),
-            "max_dc": res.max_dc}
+    disc = str(discipline or "steel").lower()
+    mapping = {
+        "steel": (STATE.steel_design, "CSA S6-19 Steel"),
+        "aluminum": (STATE.aluminum_design, "CSA S6-19 Sec. 17 Aluminum"),
+        "concrete": (STATE.concrete_design, "CSA S6-19 Sec. 8 Concrete"),
+        "timber": (STATE.timber_design, "CSA S6-19 Sec. 9 Timber"),
+    }
+    if disc not in mapping:
+        raise ValueError("discipline must be steel, aluminum, concrete, or timber.")
+    res, title = mapping[disc]
+    if res is None:
+        raise ValueError(f"No {disc} design results. Run run_{disc}_design_s6_19 first.")
+    try:
+        STATE.gui.call("show_design_ratios", {
+            "show": True,
+            "show_labels": bool(show_labels),
+            "title": title,
+            "ratios": {str(t): r.governing.max_dc for t, r in res.elements.items()},
+            "statuses": {str(t): r.status for t, r in res.elements.items()},
+        })
+    except Exception:                   # noqa: BLE001
+        STATE.gui.close()
+    return {"ok": True, "showing": True, "discipline": disc,
+            "elements": len(res.elements), "max_dc": res.max_dc}
 
 
 @server.tool()
@@ -3411,14 +3730,18 @@ def run_aluminum_design_s6_19(
         weld_condition=str(weld_condition),
         ltb_bracing=str(ltb_bracing),
     )
-    res = aluminum_design.run_csa_s6_19_aluminum_check(p, cfg)
+    res = aluminum_design.run_csa_s6_19_aluminum_check(
+        p, cfg, static_cache=STATE.static_cache)
     STATE.aluminum_design = res
     if show_in_gui and STATE.gui.connected:
-        STATE.gui.call("show_design_ratios", {
-            "show": True, "show_labels": True, "title": "CSA S6-19 Sec. 17 Aluminum",
-            "ratios": {str(t): r.governing.max_dc for t, r in res.elements.items()},
-            "statuses": {str(t): r.status for t, r in res.elements.items()},
-        })
+        try:
+            STATE.gui.call("show_design_ratios", {
+                "show": True, "show_labels": True, "title": "CSA S6-19 Sec. 17 Aluminum",
+                "ratios": {str(t): r.governing.max_dc for t, r in res.elements.items()},
+                "statuses": {str(t): r.status for t, r in res.elements.items()},
+            })
+        except Exception:               # noqa: BLE001
+            STATE.gui.close()
     return {
         "checked_elements": len(res.elements),
         "pass_count": res.pass_count,
@@ -3462,14 +3785,18 @@ def run_concrete_design_s6_19(
         shear_method=str(shear_method),
         confinement_type=str(confinement_type),
     )
-    res = concrete_design.run_csa_s6_19_concrete_check(p, cfg)
+    res = concrete_design.run_csa_s6_19_concrete_check(
+        p, cfg, static_cache=STATE.static_cache)
     STATE.concrete_design = res
     if show_in_gui and STATE.gui.connected:
-        STATE.gui.call("show_design_ratios", {
-            "show": True, "show_labels": True, "title": "CSA S6-19 Sec. 8 Concrete",
-            "ratios": {str(t): r.governing.max_dc for t, r in res.elements.items()},
-            "statuses": {str(t): r.status for t, r in res.elements.items()},
-        })
+        try:
+            STATE.gui.call("show_design_ratios", {
+                "show": True, "show_labels": True, "title": "CSA S6-19 Sec. 8 Concrete",
+                "ratios": {str(t): r.governing.max_dc for t, r in res.elements.items()},
+                "statuses": {str(t): r.status for t, r in res.elements.items()},
+            })
+        except Exception:               # noqa: BLE001
+            STATE.gui.close()
     return {
         "checked_elements": len(res.elements),
         "pass_count": res.pass_count,
@@ -3508,14 +3835,18 @@ def run_timber_design_s6_19(
         bearing_length_mm=float(bearing_length_mm),
         bearing_angle_deg=float(bearing_angle_deg),
     )
-    res = timber_design.run_csa_s6_19_timber_check(p, cfg)
+    res = timber_design.run_csa_s6_19_timber_check(
+        p, cfg, static_cache=STATE.static_cache)
     STATE.timber_design = res
     if show_in_gui and STATE.gui.connected:
-        STATE.gui.call("show_design_ratios", {
-            "show": True, "show_labels": True, "title": "CSA S6-19 Sec. 9 Timber",
-            "ratios": {str(t): r.governing.max_dc for t, r in res.elements.items()},
-            "statuses": {str(t): r.status for t, r in res.elements.items()},
-        })
+        try:
+            STATE.gui.call("show_design_ratios", {
+                "show": True, "show_labels": True, "title": "CSA S6-19 Sec. 9 Timber",
+                "ratios": {str(t): r.governing.max_dc for t, r in res.elements.items()},
+                "statuses": {str(t): r.status for t, r in res.elements.items()},
+            })
+        except Exception:               # noqa: BLE001
+            STATE.gui.close()
     return {
         "checked_elements": len(res.elements),
         "pass_count": res.pass_count,
@@ -3531,6 +3862,70 @@ def run_timber_design_s6_19(
             "status": r.status,
         } for r in sorted(res.elements.values(), key=lambda x: -x.governing.max_dc)],
     }
+
+
+@server.tool()
+@_locked
+def get_aluminum_design_results(status_filter: str = "all") -> dict:
+    """Return cached CSA S6-19 Section 17 aluminum design results."""
+    res = STATE.aluminum_design
+    if res is None:
+        raise ValueError("No aluminum design results. Call run_aluminum_design_s6_19 first.")
+    mode = str(status_filter or "all").lower()
+    rows = [{
+        "elem_tag": r.elem_tag, "section": r.section_name, "class": r.alum_class,
+        "combo": r.governing.combo, "end": r.governing.end,
+        "axial_dc": r.governing.axial_dc, "bending_dc": r.governing.bending_dc,
+        "shear_dc": r.governing.shear_dc, "max_dc": r.governing.max_dc,
+        "clause": r.governing.governing_clause, "status": r.status,
+    } for r in sorted(res.elements.values(), key=lambda x: -x.governing.max_dc)
+        if not ((mode == "fail" and r.status == "PASS") or (mode == "pass" and r.status != "PASS"))]
+    return {"checked_elements": len(res.elements), "pass_count": res.pass_count,
+            "fail_count": res.fail_count, "max_dc": res.max_dc,
+            "max_dc_elem": res.max_dc_elem, "rows": rows}
+
+
+@server.tool()
+@_locked
+def get_concrete_design_results(status_filter: str = "all") -> dict:
+    """Return cached CSA S6-19 Section 8 concrete design results."""
+    res = STATE.concrete_design
+    if res is None:
+        raise ValueError("No concrete design results. Call run_concrete_design_s6_19 first.")
+    mode = str(status_filter or "all").lower()
+    rows = [{
+        "elem_tag": r.elem_tag, "section": r.section_name, "role": r.member_role,
+        "combo": r.governing.combo, "end": r.governing.end,
+        "axial_dc": r.governing.axial_dc, "flexure_pmm_dc": r.governing.flexure_pmm_dc,
+        "shear_dc": r.governing.shear_dc, "max_dc": r.governing.max_dc,
+        "clause": r.governing.governing_clause, "status": r.status,
+    } for r in sorted(res.elements.values(), key=lambda x: -x.governing.max_dc)
+        if not ((mode == "fail" and r.status == "PASS") or (mode == "pass" and r.status != "PASS"))]
+    return {"checked_elements": len(res.elements), "pass_count": res.pass_count,
+            "fail_count": res.fail_count, "max_dc": res.max_dc,
+            "max_dc_elem": res.max_dc_elem, "rows": rows}
+
+
+@server.tool()
+@_locked
+def get_timber_design_results(status_filter: str = "all") -> dict:
+    """Return cached CSA S6-19 Section 9 timber design results."""
+    res = STATE.timber_design
+    if res is None:
+        raise ValueError("No timber design results. Call run_timber_design_s6_19 first.")
+    mode = str(status_filter or "all").lower()
+    rows = [{
+        "elem_tag": r.elem_tag, "section": r.section_name, "grade": r.species_grade,
+        "combo": r.governing.combo, "end": r.governing.end, "KD": r.governing.KD,
+        "axial_dc": r.governing.axial_dc, "bending_dc": r.governing.bending_dc,
+        "shear_dc": r.governing.shear_dc, "bearing_dc": r.governing.bearing_dc,
+        "max_dc": r.governing.max_dc, "clause": r.governing.governing_clause,
+        "status": r.status,
+    } for r in sorted(res.elements.values(), key=lambda x: -x.governing.max_dc)
+        if not ((mode == "fail" and r.status == "PASS") or (mode == "pass" and r.status != "PASS"))]
+    return {"checked_elements": len(res.elements), "pass_count": res.pass_count,
+            "fail_count": res.fail_count, "max_dc": res.max_dc,
+            "max_dc_elem": res.max_dc_elem, "rows": rows}
 
 
 # --------------------------------------------------------------------------- #

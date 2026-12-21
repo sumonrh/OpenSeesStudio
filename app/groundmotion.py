@@ -226,7 +226,7 @@ def spectrum_from_record(record: GroundMotionRecord,
         v = 0.0
         a = -ag[0]
         peak = 0.0
-        for acceleration in ag:
+        for acceleration in ag[1:]:
             k_eff = (stiffness + damping * gamma / (beta * dt)
                      + 1.0 / (beta * dt * dt))
             p_eff = (-acceleration

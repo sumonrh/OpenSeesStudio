@@ -176,6 +176,9 @@ class Viewport(QWidget):
     cameraChanged = Signal()
     elementDrawRequested = Signal(int, int)
     multiNodeDrawRequested = Signal(str, object)
+    solidBoxRequested = Signal(str, object, object)
+    solidFaceExtrudeRequested = Signal(str, object)
+    gridNodeCreateRequested = Signal(object)
     drawModeCancelled = Signal()
     navigationCancelled = Signal()
     modelItemDropped = Signal(str, object)
@@ -203,6 +206,14 @@ class Viewport(QWidget):
         self.draw_first_node: Optional[int] = None
         self.draw_nodes: List[int] = []
         self.draw_cursor: Optional[QPoint] = None
+        self.draw_solid_submode: str = "extrude_rect"
+        self.draw_solid_extrude_vec: Vec3 = (0.0, 0.0, 1000.0)
+        self.draw_solid_divs: Tuple[int, int, int] = (2, 2, 2)
+        self.draw_grid_snap: bool = False
+        self.draw_workplane_z: float = 0.0
+        self.draw_grid_step: float = 500.0
+        self.draw_box_p1: Optional[Vec3] = None
+        self.draw_hover_xyz: Optional[Vec3] = None
 
         self.show_nodes = True
         self.show_elements = True
@@ -257,6 +268,8 @@ class Viewport(QWidget):
         self.live_load_scale = 0.0
         self.live_load_fill = True
         self.lane_preview = None
+        self.governing_truck_wheels: List[dict] = []
+        self.governing_truck_title: str = ""
 
         self.design_ratios: Dict[int, float] = {}
         self.design_status: Dict[int, str] = {}
@@ -289,6 +302,22 @@ class Viewport(QWidget):
         self.set_draw_element_mode(False)
         self.static_results = None
         self.modal_results = None
+        self.diagram_results = None
+        self.show_diagrams = False
+        self.reaction_results = None
+        self.reaction_scenario = ""
+        self.show_reactions = False
+        self.live_load_envelope = None
+        self.live_load_envelopes = {}
+        self.live_load_path = []
+        self.live_load_3d = None
+        self.governing_truck_wheels = []
+        self.governing_truck_title = ""
+        self.design_ratios.clear()
+        self.design_status.clear()
+        self.show_design_ratios = False
+        self.mirror_plane = None
+        self.lane_preview = None
         if fit:
             self.fit()
         self.selectionChanged.emit()
@@ -348,8 +377,39 @@ class Viewport(QWidget):
         self.draw_first_node = None
         self.draw_nodes.clear()
         self.draw_cursor = None
+        self.draw_box_p1 = None
+        self.draw_hover_xyz = None
         self.setCursor(Qt.CrossCursor if enabled else Qt.ArrowCursor)
         self.update()
+
+    def set_governing_truck(self, wheels: Sequence[dict], title: str = "") -> None:
+        self.governing_truck_wheels = [dict(w) for w in (wheels or ())]
+        self.governing_truck_title = str(title or "")
+        self.update()
+
+    def clear_governing_truck(self) -> None:
+        self.governing_truck_wheels = []
+        self.governing_truck_title = ""
+        self.update()
+
+    def _screen_to_workplane(self, pos: QPoint, z_plane: float) -> Optional[Vec3]:
+        w, h = max(self.width(), 1), max(self.height(), 1)
+        eye, f, r, u = self.camera.basis()
+        focal = 0.5 * h / math.tan(self.camera.fov / 2.0)
+        dx = (pos.x() - 0.5 * w) / max(focal, 1e-6)
+        dy = (0.5 * h - pos.y()) / max(focal, 1e-6)
+        ray = _norm((f[0] + dx * r[0] + dy * u[0],
+                     f[1] + dx * r[1] + dy * u[1],
+                     f[2] + dx * r[2] + dy * u[2]))
+        if abs(ray[2]) < 1e-5:
+            return None
+        t = (z_plane - eye[2]) / ray[2]
+        if t <= 1e-3:
+            return None
+        wx = eye[0] + t * ray[0]
+        wy = eye[1] + t * ray[1]
+        step = max(float(self.draw_grid_step or 500.0), 1.0)
+        return (round(wx / step) * step, round(wy / step) * step, float(z_plane))
 
     def set_static_results(self, res: Optional[StaticResults]) -> None:
         self.static_results = res
@@ -482,6 +542,8 @@ class Viewport(QWidget):
         self.live_load_envelopes = {}
         self.live_load_path = []
         self.live_load_3d = None
+        self.governing_truck_wheels = []
+        self.governing_truck_title = ""
         self.update()
 
     def set_lane_preview(self, lane) -> None:
@@ -523,6 +585,12 @@ class Viewport(QWidget):
         self.reaction_results = None
         self.reaction_scenario = ""
         self.show_reactions = False
+        self.live_load_envelope = None
+        self.live_load_envelopes = {}
+        self.live_load_path = []
+        self.live_load_3d = None
+        self.governing_truck_wheels = []
+        self.governing_truck_title = ""
         self.design_ratios.clear()
         self.design_status.clear()
         self.show_design_ratios = False
@@ -779,7 +847,9 @@ class Viewport(QWidget):
         node_points = (dproj if deformed_active else proj)
 
         # ---- elements --------------------------------------------------
-        if self.show_extruded:
+        if not self.show_elements:
+            pass
+        elif self.show_extruded:
             self._draw_extruded(p, w, h)
         else:
             items = []
@@ -841,8 +911,6 @@ class Viewport(QWidget):
                     p.setBrush(Qt.NoBrush)
                 else:
                     p.drawPolyline(poly)
-                if not self.show_elements:
-                    continue
 
         # ---- deformed shape -------------------------------------------
         if deformed_active and not self.show_extruded:
@@ -900,11 +968,13 @@ class Viewport(QWidget):
         if self.show_lanes or self.lane_preview is not None:
             self._draw_lanes(p, w, h)
 
-        # ---- moving-load envelope --------------------------------------
+        # ---- moving-load envelope & governing truck -------------------
         if self.live_load_3d is not None:
             self._draw_live_load_3d_envelope(p, w, h)
         elif self.live_load_envelope and self.live_load_path:
             self._draw_live_load_envelope(p, w, h)
+        if self.governing_truck_wheels:
+            self._draw_governing_truck(p, w, h)
 
         # ---- loads -----------------------------------------------------
         if self.show_loads:
@@ -975,6 +1045,77 @@ class Viewport(QWidget):
 
         # ---- element drawing preview ----------------------------------
         if (self.draw_element_mode and self.project
+                and self.draw_mode_kind in SOLID_KINDS
+                and self.draw_solid_submode in ("extrude_rect", "box_2pt")):
+            p1 = self.draw_box_p1
+            p2 = None
+            if self._hover_node in self.project.nodes:
+                p2 = self.project.node_xyz(self._hover_node)
+            elif self.draw_hover_xyz is not None:
+                p2 = self.draw_hover_xyz
+            if p1 is not None and p2 is not None:
+                if self.draw_solid_submode == "extrude_rect":
+                    dx, dy, dz = self.draw_solid_extrude_vec
+                    x0, x1 = min(p1[0], p2[0]), max(p1[0], p2[0])
+                    y0, y1 = min(p1[1], p2[1]), max(p1[1], p2[1])
+                    z0 = p1[2]
+                    base = [(x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0)]
+                    corners = base + [(q[0] + dx, q[1] + dy, q[2] + dz) for q in base]
+                else:
+                    x0, x1 = min(p1[0], p2[0]), max(p1[0], p2[0])
+                    y0, y1 = min(p1[1], p2[1]), max(p1[1], p2[1])
+                    z0, z1 = min(p1[2], p2[2]), max(p1[2], p2[2])
+                    corners = [
+                        (x0, y0, z0), (x1, y0, z0), (x1, y1, z0), (x0, y1, z0),
+                        (x0, y0, z1), (x1, y0, z1), (x1, y1, z1), (x0, y1, z1),
+                    ]
+                sc_c = [cam.project(q, w, h) for q in corners]
+                if all(s is not None for s in sc_c):
+                    _draw_solid(p, sc_c, "brick", QPen(QColor(theme.ORANGE), 2.0, Qt.DashLine),
+                                QColor(232, 98, 44, 48))
+            elif p1 is not None:
+                s1 = cam.project(p1, w, h)
+                if s1:
+                    p.setPen(QPen(QColor(theme.ORANGE), 2.2))
+                    p.drawEllipse(QPointF(s1[0], s1[1]), 7, 7)
+            if p2 is not None and self.draw_grid_snap and self._hover_node is None:
+                s2 = cam.project(p2, w, h)
+                if s2:
+                    p.setPen(QPen(QColor(theme.ORANGE), 1.6))
+                    p.drawLine(QPointF(s2[0] - 8, s2[1]), QPointF(s2[0] + 8, s2[1]))
+                    p.drawLine(QPointF(s2[0], s2[1] - 8), QPointF(s2[0], s2[1] + 8))
+        elif (self.draw_element_mode and self.project
+                and self.draw_mode_kind in SOLID_KINDS
+                and self.draw_solid_submode == "extrude_face"
+                and self.draw_nodes):
+            base_xyz = [self.project.node_xyz(t) for t in self.draw_nodes if t in self.project.nodes]
+            dx, dy, dz = self.draw_solid_extrude_vec
+            top_xyz = [(q[0] + dx, q[1] + dy, q[2] + dz) for q in base_xyz]
+            sb = [cam.project(q, w, h) for q in base_xyz]
+            st = [cam.project(q, w, h) for q in top_xyz]
+            if len(sb) >= 3 and all(s is not None for s in sb) and all(s is not None for s in st):
+                p.setPen(Qt.NoPen)
+                p.setBrush(QBrush(QColor(232, 98, 44, 42)))
+                p.drawPolygon(QPolygonF([QPointF(s[0], s[1]) for s in sb]))
+                p.drawPolygon(QPolygonF([QPointF(s[0], s[1]) for s in st]))
+            p.setBrush(Qt.NoBrush)
+            p.setPen(QPen(QColor(theme.ORANGE), 1.8, Qt.DashLine))
+            for i in range(len(sb)):
+                if sb[i] and st[i]:
+                    p.drawLine(QPointF(sb[i][0], sb[i][1]), QPointF(st[i][0], st[i][1]))
+                if i + 1 < len(sb) and sb[i] and sb[i + 1]:
+                    p.drawLine(QPointF(sb[i][0], sb[i][1]), QPointF(sb[i + 1][0], sb[i + 1][1]))
+                if i + 1 < len(st) and st[i] and st[i + 1]:
+                    p.drawLine(QPointF(st[i][0], st[i][1]), QPointF(st[i + 1][0], st[i + 1][1]))
+            if len(sb) >= 3 and sb[0] and sb[-1]:
+                p.drawLine(QPointF(sb[-1][0], sb[-1][1]), QPointF(sb[0][0], sb[0][1]))
+                p.drawLine(QPointF(st[-1][0], st[-1][1]), QPointF(st[0][0], st[0][1]))
+            for idx, s in enumerate(sb, start=1):
+                if s:
+                    p.setPen(QPen(QColor(theme.ORANGE), 2.2))
+                    p.drawEllipse(QPointF(s[0], s[1]), 7, 7)
+                    p.drawText(QPointF(s[0] + 8, s[1] - 6), str(idx))
+        elif (self.draw_element_mode and self.project
                 and self.draw_required_nodes == 2
                 and self.draw_first_node in self.project.nodes):
             start = proj.get(self.draw_first_node)
@@ -989,35 +1130,48 @@ class Viewport(QWidget):
         elif (self.draw_element_mode and self.project
                 and self.draw_required_nodes > 2 and self.draw_nodes):
             picked_pts = [proj.get(t) for t in self.draw_nodes if proj.get(t) is not None]
-            if len(picked_pts) >= 3:
-                p.setPen(Qt.NoPen)
-                p.setBrush(QBrush(QColor(232, 98, 44, 42)))
-                p.drawPolygon(QPolygonF([QPointF(s[0], s[1]) for s in picked_pts[:4]]))
-            if len(picked_pts) >= 7:
-                p.setPen(Qt.NoPen)
-                p.setBrush(QBrush(QColor(232, 98, 44, 42)))
-                p.drawPolygon(QPolygonF([QPointF(s[0], s[1]) for s in picked_pts[4:]]))
-            p.setBrush(Qt.NoBrush)
-            p.setPen(QPen(QColor(theme.ORANGE), 1.8, Qt.DashLine))
-            if len(picked_pts) >= 2:
-                for i in range(min(3, len(picked_pts) - 1)):
-                    p.drawLine(QPointF(picked_pts[i][0], picked_pts[i][1]),
-                               QPointF(picked_pts[i + 1][0], picked_pts[i + 1][1]))
-                if len(picked_pts) >= 4:
-                    p.drawLine(QPointF(picked_pts[3][0], picked_pts[3][1]),
-                               QPointF(picked_pts[0][0], picked_pts[0][1]))
-                for i in range(4, len(picked_pts) - 1):
-                    p.drawLine(QPointF(picked_pts[i][0], picked_pts[i][1]),
-                               QPointF(picked_pts[i + 1][0], picked_pts[i + 1][1]))
-                if len(picked_pts) == 8:
-                    p.drawLine(QPointF(picked_pts[7][0], picked_pts[7][1]),
-                               QPointF(picked_pts[4][0], picked_pts[4][1]))
-                for i in range(4):
-                    if i + 4 < len(picked_pts):
+            if self.draw_mode_kind in TET_KINDS and self.draw_required_nodes == 4:
+                p.setBrush(Qt.NoBrush)
+                p.setPen(QPen(QColor(theme.ORANGE), 1.8, Qt.DashLine))
+                for i in range(len(picked_pts)):
+                    for j in range(i + 1, len(picked_pts)):
                         p.drawLine(QPointF(picked_pts[i][0], picked_pts[i][1]),
-                                   QPointF(picked_pts[i + 4][0], picked_pts[i + 4][1]))
+                                   QPointF(picked_pts[j][0], picked_pts[j][1]))
+                if len(picked_pts) >= 3:
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QBrush(QColor(232, 98, 44, 42)))
+                    p.drawPolygon(QPolygonF([QPointF(s[0], s[1]) for s in picked_pts[:3]]))
+            else:
+                if len(picked_pts) >= 3:
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QBrush(QColor(232, 98, 44, 42)))
+                    p.drawPolygon(QPolygonF([QPointF(s[0], s[1]) for s in picked_pts[:4]]))
+                if len(picked_pts) >= 7:
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(QBrush(QColor(232, 98, 44, 42)))
+                    p.drawPolygon(QPolygonF([QPointF(s[0], s[1]) for s in picked_pts[4:]]))
+                p.setBrush(Qt.NoBrush)
+                p.setPen(QPen(QColor(theme.ORANGE), 1.8, Qt.DashLine))
+                if len(picked_pts) >= 2:
+                    for i in range(min(3, len(picked_pts) - 1)):
+                        p.drawLine(QPointF(picked_pts[i][0], picked_pts[i][1]),
+                                   QPointF(picked_pts[i + 1][0], picked_pts[i + 1][1]))
+                    if len(picked_pts) >= 4:
+                        p.drawLine(QPointF(picked_pts[3][0], picked_pts[3][1]),
+                                   QPointF(picked_pts[0][0], picked_pts[0][1]))
+                    for i in range(4, len(picked_pts) - 1):
+                        p.drawLine(QPointF(picked_pts[i][0], picked_pts[i][1]),
+                                   QPointF(picked_pts[i + 1][0], picked_pts[i + 1][1]))
+                    if len(picked_pts) == 8:
+                        p.drawLine(QPointF(picked_pts[7][0], picked_pts[7][1]),
+                                   QPointF(picked_pts[4][0], picked_pts[4][1]))
+                    for i in range(4):
+                        if i + 4 < len(picked_pts):
+                            p.drawLine(QPointF(picked_pts[i][0], picked_pts[i][1]),
+                                       QPointF(picked_pts[i + 4][0], picked_pts[i + 4][1]))
             if self.draw_cursor is not None and picked_pts:
                 last = picked_pts[-1]
+                p.setPen(QPen(QColor(theme.ORANGE), 1.6, Qt.DashLine))
                 p.drawLine(QPointF(last[0], last[1]),
                            QPointF(self.draw_cursor.x(), self.draw_cursor.y()))
             p.setFont(QFont("Segoe UI", 8, QFont.Bold))
@@ -1026,6 +1180,17 @@ class Viewport(QWidget):
                 p.setBrush(Qt.NoBrush)
                 p.drawEllipse(QPointF(s[0], s[1]), 7, 7)
                 p.drawText(QPointF(s[0] + 8, s[1] - 6), str(idx))
+        if (self.draw_element_mode and self.draw_grid_snap
+                and self.draw_hover_xyz is not None and self._hover_node is None):
+            sh = cam.project(self.draw_hover_xyz, w, h)
+            if sh:
+                gx, gy, gz = self.draw_hover_xyz
+                p.setPen(QPen(QColor("#0284c7"), 1.6))
+                p.drawLine(QPointF(sh[0] - 7, sh[1]), QPointF(sh[0] + 7, sh[1]))
+                p.drawLine(QPointF(sh[0], sh[1] - 7), QPointF(sh[0], sh[1] + 7))
+                p.setFont(QFont("Segoe UI", 7))
+                p.drawText(QPointF(sh[0] + 10, sh[1] - 4),
+                           f"({fmt(UNITS.length(gx), 2)}, {fmt(UNITS.length(gy), 2)}, {fmt(UNITS.length(gz), 2)})")
 
         if self.show_design_ratios and self.design_ratios and self.show_design_labels:
             self._draw_design_labels(p, proj)
@@ -1181,7 +1346,7 @@ class Viewport(QWidget):
         for tag, e in self.project.elements.items():
             if not self.is_element_visible(tag, e):
                 continue
-            if e.kind not in ("beam", "truss"):
+            if e.kind not in ("beam", "force_beam", "disp_beam", "truss", "cable"):
                 continue
             base = [pts3.get(t) for t in e.nodes]
             if any(pt is None for pt in base):
@@ -1191,7 +1356,7 @@ class Viewport(QWidget):
                 continue
             depth = sum(s[2] for s in screen) / len(screen)
             for comp in comps:
-                if e.kind == "truss" and comp != "Fx":
+                if e.kind in ("truss", "cable") and comp != "Fx":
                     continue
                 series = diagram_series(self.project, self.diagram_results, e,
                                         scenario, comp, loads.get(tag, []))
@@ -1475,15 +1640,58 @@ class Viewport(QWidget):
                 if len(mn_pts) >= 2:
                     p.setPen(QPen(QColor(min_color), 2.0, Qt.DashLine))
                     p.drawPolyline(QPolygonF([QPointF(s[0], s[1]) for s in mn_pts]))
-            legend_rows.append((comp, max_color, min_color))
+            legend_rows.append((comp, max_color, min_color, max_abs))
+
+            # Draw peak +max / -min callouts at the governing element
+            best_pos = (-1e30, None)
+            best_neg = (1e30, None)
+            for et, cmap in res.element_max.items():
+                e = self.project.elements.get(et)
+                if e is None or not self.is_element_visible(et, e) or len(e.nodes) < 2:
+                    continue
+                vhi = cmap.get(comp)
+                vlo = res.element_min.get(et, {}).get(comp)
+                if not vhi or not vlo:
+                    continue
+                pa = self.project.node_xyz(e.nodes[0])
+                pb = self.project.node_xyz(e.nodes[1])
+                for idx in range(min(len(stations), len(vhi), len(vlo))):
+                    u = stations[idx]
+                    pt = (pa[0] + u * (pb[0] - pa[0]),
+                          pa[1] + u * (pb[1] - pa[1]),
+                          pa[2] + u * (pb[2] - pa[2]))
+                    if mode in ("max", "both") and vhi[idx] > best_pos[0]:
+                        best_pos = (vhi[idx], (pt[0], pt[1], pt[2] + vhi[idx] * factor))
+                    if mode in ("min", "both") and vlo[idx] < best_neg[0]:
+                        best_neg = (vlo[idx], (pt[0], pt[1], pt[2] + vlo[idx] * factor))
+            p.setFont(QFont("Segoe UI", 7, QFont.Bold))
+            is_mom = comp in MOMENT_COMPONENTS
+            unit_lbl = UNITS.moment_unit if is_mom else UNITS.force_unit
+            for val, pt3, col in (
+                (best_pos[0], best_pos[1], max_color),
+                (best_neg[0], best_neg[1], min_color),
+            ):
+                if pt3 is None or abs(val) <= 1e-9:
+                    continue
+                sp = cam.project(pt3, w, h)
+                if sp is not None:
+                    dv = UNITS.moment(val) if is_mom else UNITS.force(val)
+                    p.setPen(QPen(QColor(col)))
+                    p.drawText(QPointF(sp[0] + 4, sp[1] - 4), f"{dv:+.1f} {unit_lbl}")
 
         if not legend_rows:
             return
         title = f"{self.live_load_name} (3D envelope)"
         p.setFont(QFont("Segoe UI", 8))
         fm = p.fontMetrics()
-        rows = [title] + [f"{comp} max/min" for comp, _a, _b in legend_rows]
-        bw = max(fm.horizontalAdvance(s) for s in rows) + 46
+        row_texts = []
+        for comp, _a, _b, pk in legend_rows:
+            is_mom = comp in MOMENT_COMPONENTS
+            ul = UNITS.moment_unit if is_mom else UNITS.force_unit
+            dv = UNITS.moment(pk) if is_mom else UNITS.force(pk)
+            row_texts.append(f"{comp} max/min  (peak {dv:.1f} {ul})")
+        rows = [title] + row_texts
+        bw = max(fm.horizontalAdvance(s) for s in rows) + 56
         bh = 10 + len(rows) * (fm.height() + 3) + 4
         bx = w - bw - 12
         p.setPen(QPen(QColor(theme.BORDER), 1.0))
@@ -1492,14 +1700,57 @@ class Viewport(QWidget):
         p.setPen(QPen(QColor(theme.ACCENT_DARK)))
         p.drawText(QPointF(bx + 10, 24), title)
         y = 24 + fm.height() + 3
-        for comp, max_color, min_color in legend_rows:
+        for (_comp, max_color, min_color, _pk), rtxt in zip(legend_rows, row_texts):
             p.setPen(QPen(QColor(max_color), 2.2))
             p.drawLine(QPointF(bx + 10, y - 4), QPointF(bx + 24, y - 4))
             p.setPen(QPen(QColor(min_color), 2.2, Qt.DashLine))
             p.drawLine(QPointF(bx + 28, y - 4), QPointF(bx + 42, y - 4))
             p.setPen(QPen(QColor("#41566e")))
-            p.drawText(QPointF(bx + 48, y), f"{comp} max/min")
+            p.drawText(QPointF(bx + 48, y), rtxt)
             y += fm.height() + 3
+
+    def _draw_governing_truck(self, p: QPainter, w: int, h: int) -> None:
+        """Render governing truck wheel loads & axles in 3D on the bridge deck."""
+        wheels = self.governing_truck_wheels
+        if not wheels:
+            return
+        cam = self.camera
+        lift = 1400.0
+        max_p = max((abs(float(ax.get("load_kN", 1.0))) for ax in wheels), default=1.0)
+        arrow_scale = max(600.0, 2600.0 / max(max_p, 1.0))
+        col = QColor("#ea580c")
+        for ax in wheels:
+            pl = ax["xyz"]
+            pr = ax.get("pair_xyz", pl)
+            sl = cam.project(pl, w, h)
+            sr = cam.project(pr, w, h)
+            if sl and sr:
+                p.setPen(QPen(QColor("#334155"), 2.4))
+                p.drawLine(QPointF(sl[0], sl[1]), QPointF(sr[0], sr[1]))
+            P_ax = float(ax.get("load_kN", 0.0))
+            pts_w = [pl] if pl == pr else [pl, pr]
+            for pt in pts_w:
+                s0 = cam.project(pt, w, h)
+                top = (pt[0], pt[1], pt[2] + max(lift, P_ax * arrow_scale))
+                s1 = cam.project(top, w, h)
+                if s0 and s1:
+                    p.setPen(QPen(col, 2.2))
+                    p.drawLine(QPointF(s1[0], s1[1]), QPointF(s0[0], s0[1]))
+                    p.setBrush(QBrush(col))
+                    p.drawEllipse(QPointF(s0[0], s0[1]), 4.5, 4.5)
+                    p.setBrush(Qt.NoBrush)
+            if sl and P_ax > 0:
+                p.setFont(QFont("Segoe UI", 7, QFont.Bold))
+                p.setPen(QPen(QColor("#9a3412")))
+                top_mid = cam.project((0.5 * (pl[0] + pr[0]), 0.5 * (pl[1] + pr[1]),
+                                       0.5 * (pl[2] + pr[2]) + max(lift, P_ax * arrow_scale) + 180.0), w, h)
+                if top_mid:
+                    p.drawText(QPointF(top_mid[0] - 18, top_mid[1]),
+                               f"{UNITS.force(P_ax):.0f} {UNITS.force_unit}")
+        if self.governing_truck_title:
+            p.setFont(QFont("Segoe UI", 8, QFont.Bold))
+            p.setPen(QPen(QColor("#9a3412")))
+            p.drawText(QPointF(14, 24), f"Governing truck: {self.governing_truck_title}")
 
     def _draw_one_lane(self, p: QPainter, w: int, h: int, lane,
                        is_preview: bool = False) -> None:
@@ -1713,20 +1964,26 @@ class Viewport(QWidget):
     def _draw_grid(self, p: QPainter, w: int, h: int) -> None:
         ext = self.camera.distance * math.tan(self.camera.fov / 2) * 1.25
         step = _nice_step(ext / 7.0)
-        cx, cy = self.camera.target[0], self.camera.target[1]
-        n = int(ext / step) + 1
+        # Anchor grid lines to world origin (0, 0, 0) so grid does not drift on pan
+        gx0 = math.floor((self.camera.target[0] - ext) / step) * step
+        gy0 = math.floor((self.camera.target[1] - ext) / step) * step
+        n = int(2.0 * ext / step) + 2
+        x_min, x_max = gx0, gx0 + n * step
+        y_min, y_max = gy0, gy0 + n * step
         p.setRenderHint(QPainter.Antialiasing, False)
-        for i in range(-n, n + 1):
-            major = abs(i) % 5 == 0
+        for i in range(n + 1):
+            x = gx0 + i * step
+            major = (abs(round(x / step)) % 5 == 0)
             p.setPen(QPen(theme.GRID_MAJOR if major else theme.GRID_MINOR, 1.0))
-            x = cx + i * step
-            a = self.camera.project((x, cy - n * step, 0), w, h)
-            b = self.camera.project((x, cy + n * step, 0), w, h)
+            a = self.camera.project((x, y_min, 0), w, h)
+            b = self.camera.project((x, y_max, 0), w, h)
             if a and b:
                 p.drawLine(QPointF(a[0], a[1]), QPointF(b[0], b[1]))
-            y = cy + i * step
-            a = self.camera.project((cx - n * step, y, 0), w, h)
-            b = self.camera.project((cx + n * step, y, 0), w, h)
+            y = gy0 + i * step
+            major_y = (abs(round(y / step)) % 5 == 0)
+            p.setPen(QPen(theme.GRID_MAJOR if major_y else theme.GRID_MINOR, 1.0))
+            a = self.camera.project((x_min, y, 0), w, h)
+            b = self.camera.project((x_max, y, 0), w, h)
             if a and b:
                 p.drawLine(QPointF(a[0], a[1]), QPointF(b[0], b[1]))
         p.setRenderHint(QPainter.Antialiasing, True)
@@ -1925,7 +2182,7 @@ class Viewport(QWidget):
 
         # ---- nodal moments -------------------------------------------
         for nl in proj_.nodal_loads:
-            if nl.case not in case_map:
+            if nl.case not in case_map or not self.is_node_visible(nl.node):
                 continue
             f = [v * case_map[nl.case] for v in nl.values]
             if max(abs(v) for v in f[3:]) <= 0:
@@ -2487,8 +2744,61 @@ class Viewport(QWidget):
     # ---------------------------------------------------------------- events
     def _handle_draw_click(self, pos: QPoint) -> None:
         node, _elem = self._hit(pos)
+        is_solid = self.draw_mode_kind in SOLID_KINDS
+
+        # Solid 2-click modes: "extrude_rect" and "box_2pt"
+        if is_solid and self.draw_solid_submode in ("extrude_rect", "box_2pt"):
+            if node is not None and self.project and node in self.project.nodes:
+                pt = self.project.node_xyz(node)
+            elif self.draw_grid_snap:
+                pt = self._screen_to_workplane(pos, self.draw_workplane_z)
+            else:
+                pt = None
+            if pt is None:
+                self.statusMessage.emit(
+                    "Draw solid: click an existing node (or enable Workplane Grid Snap).")
+                return
+            if self.draw_box_p1 is None:
+                self.draw_box_p1 = pt
+                self.statusMessage.emit(
+                    f"Draw solid ({self.draw_solid_submode}): corner 1 set; click opposite corner (Esc cancels).")
+                self.update()
+                return
+            p1 = self.draw_box_p1
+            self.draw_box_p1 = None
+            self.solidBoxRequested.emit(self.draw_mode_kind, p1, pt)
+            self.update()
+            return
+
+        # Solid "extrude_face" mode: pick 3 or 4 base nodes
+        if is_solid and self.draw_solid_submode == "extrude_face":
+            if node is None:
+                self.statusMessage.emit(
+                    "Draw solid (extrude face): click 3 (tri) or 4 (quad) base nodes.")
+                return
+            if node in self.draw_nodes:
+                self.statusMessage.emit(f"Node {node} already picked; pick another node.")
+                return
+            self.draw_nodes.append(node)
+            need = 3 if self.draw_mode_kind in TET_KINDS else 4
+            if len(self.draw_nodes) < need:
+                self.statusMessage.emit(
+                    f"Draw solid face: picked {len(self.draw_nodes)}/{need} nodes {self.draw_nodes}.")
+                self.update()
+                return
+            picked = list(self.draw_nodes)
+            self.draw_nodes.clear()
+            self.solidFaceExtrudeRequested.emit(self.draw_mode_kind, picked)
+            self.update()
+            return
+
+        if node is None and self.draw_grid_snap and self.project:
+            pt = self._screen_to_workplane(pos, self.draw_workplane_z)
+            if pt is not None:
+                self.gridNodeCreateRequested.emit(pt)
+                return
         if node is None:
-            self.statusMessage.emit("Draw element: click an existing node.")
+            self.statusMessage.emit("Draw element: click an existing node (or enable Workplane Grid Snap).")
             return
         if self.draw_required_nodes > 2:
             if node in self.draw_nodes:
@@ -2555,14 +2865,13 @@ class Viewport(QWidget):
     def mousePressEvent(self, ev) -> None:
         self.setFocus()
         if self.draw_element_mode and ev.button() == Qt.RightButton:
-            self.set_draw_element_mode(False)
-            self.drawModeCancelled.emit()
-            self.statusMessage.emit("Draw element finished.")
-            self._press = None
-            self._band = None
+            # Allow right-drag orbiting while drawing; cancel only on stationary right-click release
+            self._press = ev.position().toPoint()
+            self._last = self._press
             self._moved = False
+            self._orbiting = True
             self._suppress_context = True
-            self.update()
+            self.setCursor(Qt.SizeAllCursor)
             return
         if ev.button() == Qt.LeftButton and self.draw_element_mode:
             self._handle_draw_click(ev.position().toPoint())
@@ -2628,6 +2937,10 @@ class Viewport(QWidget):
             node, _elem = self._hit(pos)
             self._hover_node = node
             self._hover_elem = None
+            if self.draw_grid_snap and node is None:
+                self.draw_hover_xyz = self._screen_to_workplane(pos, self.draw_workplane_z)
+            else:
+                self.draw_hover_xyz = None
             self.setCursor(Qt.CrossCursor)
             self.update()
             return
@@ -2654,16 +2967,34 @@ class Viewport(QWidget):
                 self.statusMessage.emit(f"Element {elem}   {e.kind}   nodes {e.nodes}")
 
     def mouseReleaseEvent(self, ev) -> None:
+        if ev.button() == Qt.RightButton and self.draw_element_mode:
+            was_moved = self._moved
+            self._panning = False
+            self._orbiting = False
+            self._press = None
+            self._moved = False
+            self._suppress_context = False
+            if not was_moved:
+                self.set_draw_element_mode(False)
+                self.drawModeCancelled.emit()
+                self.statusMessage.emit("Draw element finished.")
+                self.setCursor(Qt.ArrowCursor)
+            else:
+                self.setCursor(Qt.CrossCursor)
+            self.update()
+            return
         if (ev.button() == Qt.RightButton and not self._moved
                 and not self.draw_element_mode and not self._suppress_context):
             pos = ev.position().toPoint()
             node, elem = self._hit(pos)
             if node is not None:
-                self.select_nodes([node])
+                if node not in self.sel_nodes:
+                    self.select_nodes([node])
                 self.contextMenuRequested.emit("node", node,
                                                 self.mapToGlobal(pos))
             elif elem is not None:
-                self.select_elements([elem])
+                if elem not in self.sel_elements:
+                    self.select_elements([elem])
                 self.contextMenuRequested.emit("element", elem,
                                                 self.mapToGlobal(pos))
             self._panning = False

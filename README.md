@@ -25,8 +25,8 @@
 > **Research & educational use only (Early Alpha).** OpenSees Studio is under active development and results are **not fully verified**. Do not use it for commercial engineering work, structural design decisions, or any application involving public safety. Independently verify all outputs before use. See [`DISCLAIMER.md`](DISCLAIMER.md).
 
 > [!NOTE]
-> **Latest release: `v1.0.34-alpha`** — Integrates **Moving Load Analysis** into the global **Run Analysis** dialog (background child-process execution), streamlines the **Moving Load Manager** (empty initial vehicle list with **Add Vehicle**, cleaner Auto/Manual DLA controls with unified Multiplier *d*, and dedicated case definition), alongside full 3D OpenSeesPy transverse load distribution, 3D vertical curves/superelevation, CSA S6-19 CL-625/BCL-625/CL-800 presets, Element & Node Renumbering, and 113 MCP tools.
-> [**Download `OpenSeesStudio-1.0.34-alpha-Setup.exe`**](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.34-alpha)
+> **Latest release: `v1.0.35-alpha`** — Major modeling, meshing, and bridge live-load upgrade: adds **ShellDKGQ** default quad shells (avoiding composite-deck shear locking), advanced shell/solid meshing (**All-Quad**, **Quad-Dominant Paving**, **Constrained Delaunay Tri** with openings/holes, **Coons Patch**, boundary-beam conformance, graded bricks/tets, polygon-to-tet extrusion, and **Mesh Quality Diagnostics**), universal **Extrude** (`Node → Line`, `Line → Shell`, `Shell → Solid`, translate & revolve), intuitive **Draw Solid** modes (2-click rectangle extrusion, face extrusion, 2-point box, workplane grid snap, and auto-ordered 8-node bricks), an upgraded **Girder Bridge Wizard** (composite `ShellDKGQ` deck, skew, vertical curve, variable spans, auto lanes & CSA S6-19 combos), a dedicated **Moving Load Results** viewer with 3D governing truck overlay and direct `DL + LL Max/Min` combinations, and **123 MCP tools**.
+> [**Download `OpenSeesStudio-1.0.35-alpha-Setup.exe`**](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.35-alpha)
 
 ---
 
@@ -37,7 +37,7 @@
 - **3D Modeling & Wizards:** Ribbon-driven interface with 2D/3D Frame, 2D/3D Truss, and Multi-Span Girder Bridge wizards, AISC/CISC steel section libraries, custom cross-sections, nonlinear fibre frames, bearings/isolators/dampers, point springs, constraints, and persistent Structure/Boundary Groups.
 - **Comprehensive Analysis:** Static, modal (animated mode shapes), displacement-controlled nonlinear pushover with lumped/fibre plastic hinges, dynamic time history (with PEER AT2 ground-motion catalog), response spectrum (SRSS/CQC), and bridge moving-truck live-load envelopes.
 - **Interactive Post-Processing:** Filled beam force diagrams (`Fx, Vy, Vz, Mx, My, Mz`), world-scaled support reaction arrows with directional filtering, deformed shapes, and unified static + modal results tables with CSV export.
-- **AI Agent Ready (MCP):** Ships a 113-tool **Model Context Protocol** server (`OpenSeesStudioMCP.exe`) with a live GUI bridge so AI assistants can construct models, run analyses, inspect results, and capture viewport screenshots.
+- **AI Agent Ready (MCP):** Ships a 123-tool **Model Context Protocol** server (`OpenSeesStudioMCP.exe`) with a live GUI bridge so AI assistants can construct models, run analyses, inspect results, and capture viewport screenshots.
 
 ---
 
@@ -63,9 +63,9 @@
 
 ## Install on Windows
 
-[**Download the latest alpha installer (`v1.0.34-alpha`)**](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.34-alpha)
+[**Download the latest alpha installer (`v1.0.35-alpha`)**](https://github.com/sumonrh/OpenSeesStudio/releases/tag/v1.0.35-alpha)
 
-1. Open the release link above and download **`OpenSeesStudio-1.0.34-alpha-Setup.exe`** under **Assets** (not the source archives).
+1. Open the release link above and download **`OpenSeesStudio-1.0.35-alpha-Setup.exe`** under **Assets** (not the source archives).
 2. Run the downloaded installer from your **Downloads** folder.
 3. If Windows SmartScreen displays *"Windows protected your PC"*, click **More info → Run anyway** (alpha builds are not yet code-signed).
 4. Follow the installer wizard and launch **OpenSees Studio** from the Start menu or desktop shortcut.

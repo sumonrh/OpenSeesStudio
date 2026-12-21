@@ -426,7 +426,7 @@ def _backbone_points(curve, fallback_fy: float, fallback_e: float,
             e3 = e2 * 1.2
         s1 = max(s1, 1e-9)
         s2 = max(s2, s1)
-        s3 = max(s3, s1)
+        s3 = max(s3, 0.0)
         return s1, e1, s2, e2, s3, e3
     fy = max(abs(fallback_fy), 1e-9)
     e = max(abs(fallback_e), 1e-9)

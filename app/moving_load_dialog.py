@@ -561,9 +561,12 @@ class MovingLoadDialog(BaseDialog):
             clearance_width=self.veh_clearance.value() * 1000.0,
             lane_udl=self.veh_lane_udl.value(),
             lane_truck_factor=self.veh_lane_factor.value(),
-            variable_axle=2 if model == "BCL-625" else None,
-            variable_min=6.6,
-            variable_max=18.0,
+            variable_axle=(2 if model == "BCL-625"
+                           else (existing.variable_axle if existing is not None else None)),
+            variable_min=(6.6 if model == "BCL-625"
+                          else (existing.variable_min if existing is not None else 6.6)),
+            variable_max=(18.0 if model == "BCL-625"
+                          else (existing.variable_max if existing is not None else 18.0)),
         )
         self._cur_veh_tag = tag
         self._veh_refresh_table()
@@ -599,9 +602,16 @@ class MovingLoadDialog(BaseDialog):
         lbtns = QHBoxLayout()
         b_lnew = QPushButton("New Lane")
         b_lnew.clicked.connect(self._lane_new)
+        b_ldup = QPushButton("Duplicate Lane")
+        b_ldup.clicked.connect(self._lane_duplicate)
+        b_lauto = QPushButton("Auto-Generate Lanes...")
+        b_lauto.setToolTip("Evenly distribute traffic lanes across the bridge deck width.")
+        b_lauto.clicked.connect(self._lane_auto_generate)
         b_ldel = QPushButton("Delete")
         b_ldel.clicked.connect(self._lane_delete)
         lbtns.addWidget(b_lnew)
+        lbtns.addWidget(b_ldup)
+        lbtns.addWidget(b_lauto)
         lbtns.addWidget(b_ldel)
         lbtns.addStretch(1)
         left.addLayout(lbtns)
@@ -843,6 +853,89 @@ class MovingLoadDialog(BaseDialog):
         else:
             self.lane_chain_label.setText("Straight reference line (Start -> End)")
 
+    def _lane_duplicate(self) -> None:
+        if self._cur_lane_tag not in self.lanes:
+            QMessageBox.information(self, "Traffic Lanes", "Select a saved lane to duplicate.")
+            return
+        src = self.lanes[self._cur_lane_tag]
+        new_tag = max(self.lanes, default=0) + 1
+        shift = float(src.width) if src.width > 100.0 else 3500.0
+        copy = Lane(
+            tag=new_tag,
+            name=f"{src.name} (copy)",
+            start=tuple(src.start),
+            end=tuple(src.end),
+            offset=float(src.offset) + shift,
+            width=float(src.width),
+            points=[tuple(pt) for pt in src.points],
+            element_tags=list(src.element_tags),
+            wheel_spacing=float(src.wheel_spacing),
+            direction_mode=src.direction_mode,
+            distribution_mode=src.distribution_mode,
+            distribution_elements=list(src.distribution_elements),
+            superelevation=float(src.superelevation),
+        )
+        self.lanes[new_tag] = copy
+        self._cur_lane_tag = new_tag
+        self._lane_refresh_table()
+        self._lane_load(new_tag)
+        self._case_refresh_lists()
+        self.status.setText(f"Duplicated lane {src.tag} -> lane {new_tag} (offset {copy.offset / 1000.0:+.2f} m)")
+
+    def _lane_auto_generate(self) -> None:
+        from PySide6.QtWidgets import QInputDialog
+        if not self.project.nodes:
+            QMessageBox.warning(self, "Traffic Lanes", "The model has no nodes.")
+            return
+        count, ok = QInputDialog.getInt(
+            self, "Auto-Generate Traffic Lanes", "Number of traffic lanes:", 2, 1, 10, 1)
+        if not ok:
+            return
+        width_m, ok = QInputDialog.getDouble(
+            self, "Auto-Generate Traffic Lanes", "Lane width (m):", 3.5, 1.0, 10.0, 2)
+        if not ok:
+            return
+        xs = [n.x for n in self.project.nodes.values()]
+        ys = [n.y for n in self.project.nodes.values()]
+        zs = [n.z for n in self.project.nodes.values()]
+        x0, x1 = min(xs), max(xs)
+        y0, y1 = min(ys), max(ys)
+        y_mid = 0.5 * (y0 + y1)
+        z_ref = max(zs)
+        deck_w = max(y1 - y0, width_m * 1000.0)
+        pts = [(x0, y_mid, z_ref), (x1, y_mid, z_ref)]
+        elems: List[int] = []
+        if self.selected_elements:
+            geom = chain_geometry(self.project, self.selected_elements)
+            if geom is not None:
+                pts = [pt for _d, pt in geom["points"]]
+                elems = list(geom["element_tags"])
+        has_shells = any(e.kind == "shell" for e in self.project.elements.values())
+        dist_mode = "direct_3d" if has_shells else "lever_rule"
+        created: List[int] = []
+        for k in range(count):
+            offset = -0.5 * deck_w + (k + 0.5) * (deck_w / count)
+            ltag = max(self.lanes, default=0) + 1
+            self.lanes[ltag] = Lane(
+                tag=ltag,
+                name=f"Lane {k + 1}",
+                start=pts[0],
+                end=pts[-1],
+                offset=offset,
+                width=width_m * 1000.0,
+                points=list(pts),
+                element_tags=list(elems),
+                wheel_spacing=1800.0,
+                direction_mode="both",
+                distribution_mode=dist_mode,
+            )
+            created.append(ltag)
+        self._cur_lane_tag = created[0]
+        self._lane_refresh_table()
+        self._lane_load(created[0])
+        self._case_refresh_lists()
+        self.status.setText(f"Auto-generated {len(created)} traffic lane(s) across {deck_w / 1000.0:.2f} m deck.")
+
     def _build_current_lane(self, tag: int) -> Lane:
         s = (self.lane_sx.value() * 1000.0,
              self.lane_sy.value() * 1000.0,
@@ -850,6 +943,7 @@ class MovingLoadDialog(BaseDialog):
         e = (self.lane_ex.value() * 1000.0,
              self.lane_ey.value() * 1000.0,
              self.lane_ez.value() * 1000.0)
+        existing = self.lanes.get(tag)
         return Lane(
             tag=tag,
             name=self.lane_name.text().strip() or f"Lane {tag}",
@@ -862,6 +956,7 @@ class MovingLoadDialog(BaseDialog):
             wheel_spacing=self.lane_wheel_sp.value() * 1000.0,
             direction_mode=str(self.lane_dir_mode.currentData() or "both"),
             distribution_mode=str(self.lane_dist_mode.currentData() or "auto"),
+            distribution_elements=list(existing.distribution_elements) if existing is not None else [],
             superelevation=self.lane_super.value() / 100.0,
         )
 
@@ -1369,6 +1464,7 @@ class MovingLoadDialog(BaseDialog):
         veh = self.vehicles.get(v0)
         udl = float(veh.lane_udl) if veh else 9.0
         manual = (self.case_dla_mode.currentData() == "manual")
+        existing_case = self.cases.get(name)
         return LiveLoadCase(
             name=name,
             vehicle_tag=v0,
@@ -1382,7 +1478,8 @@ class MovingLoadDialog(BaseDialog):
             scale_factor=self.case_scale.value(),
             solver_mode=str(self.case_solver_mode.currentData() or "auto"),
             sweep_increment=self.case_sweep.value(),
-            wood_dla_reduction=False,
+            wood_dla_reduction=(bool(existing_case.wood_dla_reduction)
+                                if existing_case is not None else False),
         )
 
     def _case_save(self) -> None:

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QComboBox, QFormLayout
+from PySide6.QtWidgets import QCheckBox, QComboBox, QFormLayout, QLineEdit
 
 from .dialogs import BaseDialog, hint, int_spin, spin
 from .model import Project
@@ -84,19 +84,47 @@ class StructureWizard(BaseDialog):
         else:
             self.spans = int_spin(3, 1, 20)
             self.span_length = self._length(30000.0, "Span length")
+            self.span_lengths_edit = QLineEdit()
+            self.span_lengths_edit.setPlaceholderText("Optional, e.g. 24, 32, 24 (overrides uniform spans)")
             self.width = self._length(12000.0, "Deck width")
-            self.girders = int_spin(5, 2, 20)
+            self.girders = int_spin(5, 1, 20)
             self.cross_spacing = self._length(5000.0, "Cross-beam spacing")
+            self.skew_deg = spin(0.0, -60.0, 60.0, 1, 5.0, "deg")
+            self.crest_sag = spin(0.0, -UNITS.length(50000.0), UNITS.length(50000.0),
+                                  UNITS.length_decimals, UNITS.length(100.0), UNITS.length_unit)
+            self.overhang = spin(0.0, 0.0, UNITS.length(5000.0),
+                                 UNITS.length_decimals, UNITS.length(100.0), UNITS.length_unit)
+            self.include_deck = QCheckBox("Generate composite ShellDKGQ deck")
+            self.include_deck.setChecked(True)
+            self.deck_thickness = self._length(225.0, "Deck thickness")
+            self.auto_live_load = QCheckBox("Auto-generate traffic lanes & moving load case")
+            self.auto_live_load.setChecked(True)
+            self.num_lanes = int_spin(2, 1, 8)
+            self.vehicle_preset = QComboBox()
+            for vname in ("CL-625", "BCL-625", "CL-800"):
+                self.vehicle_preset.addItem(vname, vname)
+            self.generate_combos = QCheckBox("Generate CSA S6-19 bridge load combinations")
+            self.generate_combos.setChecked(True)
             self.girder_section = self._combo(project.sections, "No sections",
                                               prefer=1)
             self.cross_section = self._combo(project.sections, "No sections")
             form.addRow("Spans", self.spans)
             form.addRow("Span length", self.span_length)
+            form.addRow(f"Custom spans ({UNITS.length_unit})", self.span_lengths_edit)
             form.addRow("Deck width", self.width)
+            form.addRow("Deck overhang (each side)", self.overhang)
             form.addRow("Girders", self.girders)
             form.addRow("Cross-beam spacing", self.cross_spacing)
+            form.addRow("Skew angle", self.skew_deg)
+            form.addRow("Vertical curve rise/sag", self.crest_sag)
             form.addRow("Girder section", self.girder_section)
             form.addRow("Cross-beam section", self.cross_section)
+            form.addRow("", self.include_deck)
+            form.addRow("Deck thickness", self.deck_thickness)
+            form.addRow("", self.auto_live_load)
+            form.addRow("Traffic lanes", self.num_lanes)
+            form.addRow("Design vehicle", self.vehicle_preset)
+            form.addRow("", self.generate_combos)
 
         self.body.addLayout(form)
         self.body.addWidget(hint(
@@ -159,13 +187,38 @@ class StructureWizard(BaseDialog):
                 "base_support": str(self.base_support.currentData() or "fixed"),
             })
         else:
+            custom_spans = None
+            raw_txt = self.span_lengths_edit.text().strip()
+            if raw_txt:
+                parts = [tok.strip() for tok in raw_txt.replace(";", ",").split(",") if tok.strip()]
+                parsed = []
+                for tok in parts:
+                    try:
+                        val = float(tok)
+                        if val > 0:
+                            parsed.append(UNITS.length_base(val))
+                    except ValueError:
+                        pass
+                if parsed:
+                    custom_spans = parsed
             spec.update({
-                "spans": self.spans.value(),
+                "spans": len(custom_spans) if custom_spans else self.spans.value(),
                 "span_length": UNITS.length_base(self.span_length.value()),
+                "span_lengths": custom_spans,
                 "width": UNITS.length_base(self.width.value()),
                 "girders": self.girders.value(),
                 "cross_spacing": UNITS.length_base(self.cross_spacing.value()),
+                "skew_deg": float(self.skew_deg.value()),
+                "crest_sag_mm": UNITS.length_base(self.crest_sag.value()),
+                "overhang_mm": UNITS.length_base(self.overhang.value()),
                 "girder_sec": int(self.girder_section.currentData() or 0),
                 "cross_sec": int(self.cross_section.currentData() or 0),
+                "include_deck": bool(self.include_deck.isChecked()),
+                "deck_thickness": UNITS.length_base(self.deck_thickness.value()),
+                "deck_shell_type": "ShellDKGQ",
+                "auto_live_load": bool(self.auto_live_load.isChecked()),
+                "num_lanes": int(self.num_lanes.value()),
+                "vehicle_preset": str(self.vehicle_preset.currentData() or "CL-625"),
+                "generate_combos": bool(self.generate_combos.isChecked()),
             })
         return spec

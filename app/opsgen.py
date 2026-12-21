@@ -16,7 +16,7 @@ from typing import Callable, Dict, List, Optional, Tuple
 import numpy as np
 import openseespy.opensees as ops
 
-from .model import (Element, ElementLoad, Material, Node, Project, Section,
+from .model import (Element, ElementLoad, LoadCombination, Material, Node, Project, Section,
                     ResponseSpectrumCase, TimeHistoryCase, G_ACC,
                     DEVICE_KINDS, BRICK_KINDS, TET_KINDS, SOLID_KINDS,
                     SOLID_OPENSEES)
@@ -82,6 +82,7 @@ class StaticResults:
     element_kind: Dict[int, str] = field(default_factory=dict)
     max_disp: float = 0.0
     log: str = ""
+    station_forces: Dict[int, Dict[str, List[float]]] = field(default_factory=dict)
 
 
 @dataclass
@@ -201,11 +202,18 @@ class ResponseSpectrumResults:
 # --------------------------------------------------------------------------- #
 def _material_command(m: Material):
     if m.kind == "ElasticPP":
-        return ("uniaxialMaterial", "ElasticPP", m.tag, m.E, m.fy)
+        epsy = m.fy / max(m.E, 1e-12)
+        return ("uniaxialMaterial", "ElasticPP", m.tag, m.E, epsy)
     if m.kind == "Steel02":
         return ("uniaxialMaterial", "Steel02", m.tag, m.fy, m.E, m.b)
     if m.kind == "Concrete02":
-        return ("uniaxialMaterial", "Concrete02", m.tag, m.fc, m.epsc0, m.fpcu, m.epsU)
+        fpc = -abs(m.fc)
+        epsc0 = -abs(m.epsc0) if m.epsc0 else -0.002
+        fpcu = -abs(m.fpcu) if m.fpcu else 0.2 * fpc
+        epsu = -abs(m.epsU) if m.epsU else -0.005
+        ft = max(0.1 * abs(fpc), 1e-6)
+        ets = max(0.05 * m.E, 1e-6)
+        return ("uniaxialMaterial", "Concrete02", m.tag, fpc, epsc0, fpcu, epsu, 0.1, ft, ets)
     return ("uniaxialMaterial", "Elastic", m.tag, m.E)
 
 
@@ -695,7 +703,8 @@ def build(project: Project, scenario: Optional[str] = None,
             nmat_tag = solid_ndmats.get(mat.tag)
             if nmat_tag is None:
                 nmat_tag = 14_000_000 + mat.tag
-                ops.nDMaterial("ElasticIsotropic", nmat_tag, mat.E, mat.nu, mat.rho)
+                use_rho = 0.0 if project.settings.get("mass_from_density", True) else mat.rho * 1e-3
+                ops.nDMaterial("ElasticIsotropic", nmat_tag, mat.E, mat.nu, use_rho)
                 solid_ndmats[mat.tag] = nmat_tag
             mapped = [solid_shadow.get(t, t) for t in e.nodes[:need]]
             ops.element(SOLID_OPENSEES[e.kind], e.tag, *mapped, nmat_tag)
@@ -735,7 +744,8 @@ def build(project: Project, scenario: Optional[str] = None,
                 log.append(f"Element {e.tag} skipped: {st_name} needs {need} nodes")
                 continue
             st = shell_sec + e.tag
-            ops.nDMaterial("ElasticIsotropic", st, mat.E, mat.nu, mat.rho)
+            use_rho = 0.0 if project.settings.get("mass_from_density", True) else mat.rho * 1e-3
+            ops.nDMaterial("ElasticIsotropic", st, mat.E, mat.nu, use_rho)
             ops.section("PlateFiber", st, st, e.thickness)
             ops.element(st_name, e.tag, *e.nodes[:need], st)
             continue
@@ -926,16 +936,12 @@ def build(project: Project, scenario: Optional[str] = None,
                     masses[t] = masses.get(t, 0.0) + m
         mass_3 = [(t, m) for t, m in masses.items()
                   if m > 0 and node_ndf.get(t, 6) == 3]
-        shadow_m = [(solid_shadow[t], m) for t, m in masses.items()
-                    if m > 0 and t in solid_shadow]
         mass_6 = [(t, m) for t, m in masses.items()
                   if m > 0 and node_ndf.get(t, 6) == 6]
-        if mass_3 or shadow_m:
+        if mass_3:
             ops.model("BasicBuilder", "-ndm", 3, "-ndf", 3)
             for t, m in mass_3:
                 ops.mass(t, m, m, m)
-            for stag, m in shadow_m:
-                ops.mass(stag, m, m, m)
         if mass_6:
             ops.model("BasicBuilder", "-ndm", 3, "-ndf", 6)
             for t, m in mass_6:
@@ -1014,21 +1020,21 @@ def _apply_case_loads(project: Project, case: str, log: List[str],
             if e.kind == "shell":
                 _shell_pressure(project, el, e)
                 continue
-            if el.trapezoid and abs(el.value2) > 0:
+            if el.trapezoid:
                 _trapezoid_loads(project, e, el, log)
                 continue
-            wy, wz, _wx = _local_components(project, e, el.direction,
-                                            el.value, el.value2, False)
-            if abs(wy) > 0 or abs(wz) > 0:
-                ops.eleLoad("-ele", e.tag, "-type", "-beamUniform", wy, wz)
+            wy, wz, wx = _local_components(project, e, el.direction,
+                                           el.value, el.value2, False)
+            if abs(wy) > 0 or abs(wz) > 0 or abs(wx) > 0:
+                ops.eleLoad("-ele", e.tag, "-type", "-beamUniform", wy, wz, wx)
             continue
 
         # --- point ------------------------------------------------------
-        py, pz, _px = _local_components(project, e, el.direction, el.value,
-                                        el.value2, False)
-        if abs(py) > 0 or abs(pz) > 0:
+        py, pz, px = _local_components(project, e, el.direction, el.value,
+                                       el.value2, False)
+        if abs(py) > 0 or abs(pz) > 0 or abs(px) > 0:
             ops.eleLoad("-ele", e.tag, "-type", "-beamPoint", py, pz,
-                        min(max(el.position, 1e-4), 1 - 1e-4))
+                        min(max(el.position, 1e-4), 1 - 1e-4), px)
 
     sw = project.self_weight.get(case, 0.0)
     if abs(sw) > 1e-12:
@@ -1095,8 +1101,8 @@ def _apply_self_weight(project: Project, factor: float, log: List[str],
             applied += 1
         else:
             w = -w_unit * sec.A                 # kN/mm, downward
-            wy, wz, _wx = _project_vec(project, e, (0.0, 0.0, w))
-            ops.eleLoad("-ele", e.tag, "-type", "-beamUniform", wy, wz)
+            wy, wz, wx = _project_vec(project, e, (0.0, 0.0, w))
+            ops.eleLoad("-ele", e.tag, "-type", "-beamUniform", wy, wz, wx)
             applied += 1
     if applied:
         log.append(f"Self weight applied to {applied} element(s), factor {factor}.")
@@ -1126,15 +1132,16 @@ def _trapezoid_loads(project: Project, e: Element, el: ElementLoad,
     length = project.element_length(e)
     if length <= 0:
         return
-    w1_y, w1_z, _ = _local_components(project, e, el.direction, el.value, el.value2, False)
-    w2_y, w2_z, _ = _local_components(project, e, el.direction, el.value2, el.value2, False)
+    w1_y, w1_z, w1_x = _local_components(project, e, el.direction, el.value, el.value2, False)
+    w2_y, w2_z, w2_x = _local_components(project, e, el.direction, el.value2, el.value2, False)
     for i in range(n):
         xL = (i + 0.5) / n
         wy = w1_y + (w2_y - w1_y) * xL
         wz = w1_z + (w2_z - w1_z) * xL
+        wx = w1_x + (w2_x - w1_x) * xL
         seg = length / n
         ops.eleLoad("-ele", e.tag, "-type", "-beamPoint", wy * seg,
-                    wz * seg, min(max(xL, 1e-4), 1 - 1e-4))
+                    wz * seg, min(max(xL, 1e-4), 1 - 1e-4), wx * seg)
     log.append(f"Element {e.tag}: trapezoidal load approximated by {n} point loads.")
 
 
@@ -1308,13 +1315,311 @@ def check_model(project: Project):
     if not has_loads:
         warnings.append("No loads are applied.")
 
+    # Check ShellMITC4 shear-locking compatibility with cubic frame elements
+    beam_node_sets = [
+        set(e.nodes[:2]) for e in project.elements.values()
+        if e.kind in ("beam", "force_beam", "disp_beam") and len(e.nodes) >= 2
+    ]
+    if beam_node_sets:
+        mitc_locked = 0
+        for e in project.elements.values():
+            if (e.kind == "shell"
+                    and (str(getattr(e, "shell_type", "") or "ShellMITC4") == "ShellMITC4")):
+                sn = set(e.nodes)
+                if any(len(sn & bn) >= 2 for bn in beam_node_sets):
+                    mitc_locked += 1
+        if mitc_locked:
+            warnings.append(
+                f"{mitc_locked} ShellMITC4 element(s) share edges with beam elements. "
+                "Bilinear Mindlin shells can shear-lock against cubic beams; "
+                "use ShellDKGQ for composite decks/slabs."
+            )
+
+    # Check hanging T-junction nodes and unrestrained solid components
+    try:
+        from .meshing import check_mesh_quality
+        mq = check_mesh_quality(project)
+        hanging = mq.get("hanging_nodes", [])
+        if hanging:
+            warnings.append(
+                f"{len(hanging)} hanging T-junction node(s) detected on element edges "
+                f"(e.g. {hanging[:6]}). Enable auto-conform or split adjacent beams."
+            )
+        unrest = mq.get("unrestrained_solid_components", [])
+        if unrest:
+            warnings.append(
+                f"{len(unrest)} solid element cluster(s) appear under-restrained "
+                "(fewer than 3 non-collinear translational restraints); rigid-body modes may occur."
+            )
+    except Exception:
+        pass
+
     return errors, warnings
 
 
 # --------------------------------------------------------------------------- #
 # analysis
 # --------------------------------------------------------------------------- #
-def run_static(project: Project, scenario: str) -> StaticResults:
+def _combine_values(values: List[float], kind: str) -> float:
+    if not values:
+        return 0.0
+    k = str(kind or "Linear")
+    if k == "ABS":
+        return sum(abs(v) for v in values)
+    if k == "SRSS":
+        mag = math.sqrt(sum(v * v for v in values))
+        dom = max(values, key=abs)
+        return mag if dom >= 0.0 else -mag
+    if k == "Envelope":
+        return max(values, key=abs)
+    return sum(values)
+
+
+def _is_envelope_case_name(case_name: str, project: Project) -> bool:
+    if case_name in ("LL Max", "LL Min", "LL All"):
+        return True
+    if case_name in project.live_load_cases:
+        return True
+    for ml_name in project.live_load_cases:
+        if case_name in (f"{ml_name} Max", f"{ml_name} Min", f"{ml_name} All"):
+            return True
+    return False
+
+
+def _resolve_envelope_static(
+    case_name: str,
+    project: Project,
+    static_cache: Optional[Dict[str, StaticResults]] = None,
+    moving_load_3d=None,
+) -> Optional[StaticResults]:
+    if static_cache and case_name in static_cache:
+        return static_cache[case_name]
+    is_min = case_name.endswith(" Min")
+    target_ml = None
+    if moving_load_3d is not None:
+        if case_name in ("LL Max", "LL Min", "LL All",
+                         f"{moving_load_3d.case_name} Max",
+                         f"{moving_load_3d.case_name} Min",
+                         f"{moving_load_3d.case_name} All",
+                         moving_load_3d.case_name):
+            target_ml = moving_load_3d
+    if target_ml is None and project.live_load_cases:
+        from . import live_load
+        ml_name = None
+        if case_name in project.live_load_cases:
+            ml_name = case_name
+        else:
+            for cand in project.live_load_cases:
+                if case_name in (f"{cand} Max", f"{cand} Min", f"{cand} All"):
+                    ml_name = cand
+                    break
+        if ml_name is None and case_name in ("LL Max", "LL Min", "LL All"):
+            ml_name = sorted(project.live_load_cases)[0]
+        if ml_name is not None:
+            ml_case = project.live_load_cases[ml_name]
+            target_ml = live_load.analyze_3d_moving_load(project, ml_case)
+            if static_cache is not None:
+                static_cache[f"{ml_name} Max"] = target_ml.max_static_results()
+                static_cache[f"{ml_name} Min"] = target_ml.min_static_results()
+                if ml_name == sorted(project.live_load_cases)[0]:
+                    static_cache.setdefault("LL Max", static_cache[f"{ml_name} Max"])
+                    static_cache.setdefault("LL Min", static_cache[f"{ml_name} Min"])
+                    static_cache.setdefault("LL All", static_cache[f"{ml_name} Max"])
+    if target_ml is None:
+        return None
+    sr = target_ml.min_static_results() if is_min else target_ml.max_static_results()
+    if static_cache is not None:
+        static_cache[case_name] = sr
+    return sr
+
+
+def _combine_vector_maps(
+    cases_and_factors: List[Tuple[str, float, Dict[int, List[float]]]],
+    kind: str,
+    keys: Optional[List[int]] = None,
+) -> Dict[int, List[float]]:
+    all_keys = keys if keys is not None else sorted({
+        t for _c, _f, mp in cases_and_factors for t in mp
+    })
+    out: Dict[int, List[float]] = {}
+    for tag in all_keys:
+        width = max((len(mp.get(tag, ())) for _c, _f, mp in cases_and_factors), default=0)
+        if width <= 0:
+            continue
+        vec: List[float] = []
+        for idx in range(width):
+            terms = [
+                fac * float(mp[tag][idx])
+                for _c, fac, mp in cases_and_factors
+                if tag in mp and idx < len(mp[tag])
+            ]
+            vec.append(_combine_values(terms, kind))
+        out[tag] = vec
+    return out
+
+
+def evaluate_combination_results(
+    project: Project,
+    scenario: str,
+    static_cache: Optional[Dict[str, StaticResults]] = None,
+    moving_load_3d=None,
+) -> StaticResults:
+    """Evaluate a load combination respecting ``kind`` and moving-load envelopes."""
+    combo = project.combos.get(scenario)
+    if combo is None:
+        if _is_envelope_case_name(scenario, project):
+            env = _resolve_envelope_static(scenario, project, static_cache, moving_load_3d)
+            if env is not None:
+                return env
+        return _run_static_direct(project, scenario)
+
+    cache = static_cache if static_cache is not None else {}
+    facs = [(c, f) for c, f in combo.factors if abs(f) > 1e-12]
+    if not facs:
+        return StaticResults(scenario=scenario, log=f"Combination '{scenario}' has no active cases.")
+
+    part_res: List[Tuple[str, float, StaticResults]] = []
+    for cname, fac in facs:
+        if _is_envelope_case_name(cname, project):
+            sr = _resolve_envelope_static(cname, project, cache, moving_load_3d)
+            if sr is None:
+                sr = StaticResults(scenario=cname)
+        elif cname in cache:
+            sr = cache[cname]
+        elif cname in project.cases:
+            sr = _run_static_direct(project, cname)
+            cache[cname] = sr
+        else:
+            continue
+        part_res.append((cname, float(fac), sr))
+
+    if not part_res:
+        return StaticResults(scenario=scenario, log=f"Combination '{scenario}' has no resolvable cases.")
+
+    kind = str(combo.kind or "Linear")
+    disps = _combine_vector_maps([(c, f, r.displacements) for c, f, r in part_res], kind)
+    reacts = _combine_vector_maps([(c, f, r.reactions) for c, f, r in part_res], kind)
+    eforces = _combine_vector_maps([(c, f, r.element_forces) for c, f, r in part_res], kind)
+    ekind: Dict[int, str] = {}
+    for _c, _f, r in part_res:
+        ekind.update(r.element_kind)
+    max_disp = max((max(abs(v) for v in d[:3]) for d in disps.values()), default=0.0)
+    desc = " + ".join(f"{f:g}*{c}" for c, f, _r in part_res)
+    return StaticResults(
+        scenario=scenario,
+        displacements=disps,
+        reactions=reacts,
+        element_forces=eforces,
+        element_kind=ekind,
+        max_disp=max_disp,
+        log=f"Combination '{scenario}' ({kind}): {desc}",
+    )
+
+
+def resolve_combo_forces(
+    project: Project,
+    combos: List[str],
+    checked_tags: List[int],
+    static_cache: Optional[Dict[str, StaticResults]] = None,
+    moving_load_3d=None,
+    linear: bool = True,
+    progress: Optional[Callable[[int, int, str], None]] = None,
+) -> Tuple[Dict[str, Dict[int, List[float]]], str]:
+    """Shared helper for all 4 CSA S6-19 design modules.
+
+    Respects ``LoadCombination.kind`` (Linear/SRSS/ABS/Envelope) and seamlessly
+    combines static cases with cached or on-demand 3D moving-load envelopes.
+    """
+    cache = static_cache if static_cache is not None else {}
+    combo_forces: Dict[str, Dict[int, List[float]]] = {}
+    uses_env = any(
+        _is_envelope_case_name(c, project)
+        or any(_is_envelope_case_name(fc, project) for fc, _ff in _scenario_factors(project, c))
+        for c in combos
+    )
+    uses_nonlin_combo = any(
+        (c in project.combos and str(project.combos[c].kind or "Linear") != "Linear")
+        for c in combos
+    )
+    if linear or uses_env or uses_nonlin_combo:
+        needed_cases: List[str] = []
+        seen_cases: set[str] = set()
+        for cname in combos:
+            for case_name, fac in _scenario_factors(project, cname):
+                if abs(fac) > 1e-12 and case_name not in seen_cases:
+                    seen_cases.add(case_name)
+                    needed_cases.append(case_name)
+        total_steps = max(len(needed_cases), 1)
+        for idx, case_name in enumerate(needed_cases, start=1):
+            if progress:
+                progress(idx, total_steps, f"Solving load case '{case_name}' ({idx}/{total_steps})…")
+            if _is_envelope_case_name(case_name, project):
+                _resolve_envelope_static(case_name, project, cache, moving_load_3d)
+            elif case_name not in cache:
+                cache[case_name] = _run_static_direct(project, case_name)
+        for cname in combos:
+            sr = evaluate_combination_results(project, cname, cache, moving_load_3d)
+            combo_forces[cname] = {tag: sr.element_forces.get(tag, []) for tag in checked_tags}
+        mode = "linear_superposition" if linear else "hybrid_envelope"
+        return combo_forces, mode
+
+    total_steps = max(len(combos), 1)
+    for idx, cname in enumerate(combos, start=1):
+        if progress:
+            progress(idx, total_steps, f"Solving '{cname}' ({idx}/{total_steps})…")
+        res = cache.get(cname) or _run_static_direct(project, cname)
+        cache[cname] = res
+        combo_forces[cname] = {tag: res.element_forces.get(tag, []) for tag in checked_tags}
+    return combo_forces, "direct"
+
+
+def generate_bridge_s6_19_combos(
+    project: Project,
+    dead_case: str = "DL",
+    live_max: str = "LL Max",
+    live_min: str = "LL Min",
+    wearing_case: Optional[str] = None,
+    wind_case: Optional[str] = None,
+) -> List[LoadCombination]:
+    """Create standard CSA S6-19 Table 3.1 bridge load combinations."""
+    from .model import LoadCase
+    for cname, ctype in ((dead_case, "Dead"), (live_max, "Live"), (live_min, "Live")):
+        if cname and cname not in project.cases:
+            project.cases[cname] = LoadCase(cname, ctype)
+
+    specs: List[Tuple[str, List[Tuple[str, float]]]] = []
+    def _base(dl_f: float, dw_f: float) -> List[Tuple[str, float]]:
+        items: List[Tuple[str, float]] = []
+        if dead_case and dead_case in project.cases:
+            items.append((dead_case, dl_f))
+        if wearing_case and wearing_case in project.cases:
+            items.append((wearing_case, dw_f))
+        return items
+
+    if live_max in project.cases:
+        specs.append(("ULS1 Max", _base(1.20, 1.50) + [(live_max, 1.70)]))
+        specs.append(("ULS1 Uplift Max", _base(0.90, 0.65) + [(live_max, 1.70)]))
+        specs.append(("SLS1 Max", _base(1.00, 1.00) + [(live_max, 0.90)]))
+        specs.append(("FLS Max", [(live_max, 1.00)]))
+    if live_min in project.cases:
+        specs.append(("ULS1 Min", _base(1.20, 1.50) + [(live_min, 1.70)]))
+        specs.append(("ULS1 Uplift Min", _base(0.90, 0.65) + [(live_min, 1.70)]))
+        specs.append(("SLS1 Min", _base(1.00, 1.00) + [(live_min, 0.90)]))
+        specs.append(("FLS Min", [(live_min, 1.00)]))
+    if wind_case and wind_case in project.cases:
+        specs.append(("ULS3 Wind Max", _base(1.20, 1.50) + [(wind_case, 1.40)]))
+        if live_max in project.cases:
+            specs.append(("ULS3 DL+LL+W", _base(1.20, 1.50) + [(live_max, 1.40), (wind_case, 0.45)]))
+
+    created: List[LoadCombination] = []
+    for name, factors in specs:
+        combo = LoadCombination(name, factors, "Linear")
+        project.combos[name] = combo
+        created.append(combo)
+    return created
+
+
+def _run_static_direct(project: Project, scenario: str) -> StaticResults:
     errors, _warnings = check_model(project)
     if errors:
         raise ValueError("Model check failed:\n• " + "\n• ".join(errors))
@@ -1333,10 +1638,10 @@ def run_static(project: Project, scenario: str) -> StaticResults:
         ops.algorithm("Newton")
     else:
         ops.algorithm("Linear")
-    steps = float(project.settings.get("static_steps", 1.0) or 1.0)
-    ops.integrator("LoadControl", steps)
+    n_steps = max(1, int(round(float(project.settings.get("static_steps", 1) or 1))))
+    ops.integrator("LoadControl", 1.0 / n_steps)
     ops.analysis("Static")
-    code = ops.analyze(1)
+    code = ops.analyze(n_steps)
     if code != 0:
         raise RuntimeError(f"Static analysis failed (OpenSees return code {code}).")
     ops.reactions()          # compute nodal reactions before reading them
@@ -1376,9 +1681,28 @@ def run_static(project: Project, scenario: str) -> StaticResults:
             res.element_forces[tag] = [float(v) for v in r] if r is not None else []
         except Exception:
             res.element_forces[tag] = []
-    res.max_disp = max((max(abs(v) for v in d) for d in res.displacements.values()),
+    res.max_disp = max((max(abs(v) for v in d[:3]) for d in res.displacements.values()),
                        default=0.0)
     return res
+
+
+def run_static(
+    project: Project,
+    scenario: str,
+    static_cache: Optional[Dict[str, StaticResults]] = None,
+    moving_load_3d=None,
+) -> StaticResults:
+    combo = project.combos.get(scenario)
+    if combo is not None:
+        kind = str(combo.kind or "Linear")
+        uses_env = any(_is_envelope_case_name(c, project) for c, _f in combo.factors)
+        if kind != "Linear" or uses_env:
+            return evaluate_combination_results(project, scenario, static_cache, moving_load_3d)
+    elif _is_envelope_case_name(scenario, project):
+        env = _resolve_envelope_static(scenario, project, static_cache, moving_load_3d)
+        if env is not None:
+            return env
+    return _run_static_direct(project, scenario)
 
 
 def run_pushover(project: Project, config: Optional[dict] = None,
@@ -1730,15 +2054,17 @@ def run_time_history(project: Project,
             ops.algorithm("Linear")
             ops.integrator("Newmark", 0.5, 0.25)
             ops.analysis("Transient")
-            eig = ops.eigen("-fullGenLapack", 1)
-            lam = float(eig[0]) if hasattr(eig, "__getitem__") else float(eig)
+            dm = max(1, int(case.damping_mode or 1))
+            eig = ops.eigen("-fullGenLapack", dm)
+            eig_list = list(eig) if hasattr(eig, "__iter__") else [eig]
+            lam = float(eig_list[min(dm - 1, len(eig_list) - 1)])
             omega = math.sqrt(max(lam, 0.0))
             if omega <= 0.0:
-                raise RuntimeError("the first eigenvalue is not positive")
+                raise RuntimeError(f"eigenvalue for mode {dm} is not positive")
             beta_k = 2.0 * float(case.damping_ratio) / omega
             log.append(
                 f"Rayleigh damping: zeta={case.damping_ratio:g} on mode "
-                f"{case.damping_mode}, betaK={beta_k:.6g}.")
+                f"{dm}, betaK={beta_k:.6g}.")
         except Exception as exc:
             raise RuntimeError(
                 "Time-history analysis needs mass for damping/eigen analysis. "
@@ -2012,7 +2338,7 @@ def run_response_spectrum(project: Project,
     cumulative = [float(v) for v in props.get(
         f"partiMassRatiosCumu{dir_key}", [])[:n_modes]]
     peak_disp = max(
-        (max(abs(v) for v in values) for values in combined_disp.values()),
+        (max(abs(v) for v in values[:3]) for values in combined_disp.values()),
         default=0.0)
     log.append("Modal periods: " + ", ".join(f"{p:.4g}" for p in modal_periods))
     log.append(f"Peak combined displacement: {peak_disp:.4g} mm.")
@@ -2088,8 +2414,9 @@ def export_tcl(project: Project) -> str:
             use_mat = mat
             behavior = str(getattr(spring, "behavior", "") or "")
             xyz = project.node_xyz(spring.node)
+            s_ndf = node_ndf.get(spring.node, 6)
             A(f"node {ground} {_num(xyz[0])} {_num(xyz[1])} {_num(xyz[2])}")
-            A(f"fix {ground} 1 1 1 1 1 1")
+            A(f"fix {ground} " + " ".join(["1"] * s_ndf))
             if spring.kind == "linear":
                 if behavior == "compression":
                     A(f"uniaxialMaterial ENT {mat} {_num(max(spring.k, 1e-12))}")
@@ -2286,15 +2613,50 @@ def export_tcl(project: Project) -> str:
         for el in project.elem_loads:
             if el.case != case:
                 continue
-            if el.kind == "uniform" and not el.trapezoid:
-                wy, wz, _wx = _local_components(project, project.elements[el.elem],
-                                                el.direction, el.value, el.value2, False)
-                A(f"  eleLoad -ele {el.elem} -type -beamUniform {_num(wy)} {_num(wz)}")
+            elem_obj = project.elements.get(el.elem)
+            if elem_obj is None or len(elem_obj.nodes) < 2:
+                continue
+            if elem_obj.kind in SOLID_KINDS or elem_obj.kind in DEVICE_KINDS or elem_obj.kind == "cable":
+                continue
+            if elem_obj.kind == "shell":
+                if el.kind == "uniform" and len(elem_obj.nodes) >= 3:
+                    p0 = project.node_xyz(elem_obj.nodes[0])
+                    p1 = project.node_xyz(elem_obj.nodes[1])
+                    p2 = project.node_xyz(elem_obj.nodes[2])
+                    c1 = _cross(_sub(p1, p0), _sub(p2, p0))
+                    area = 0.5 * math.sqrt(_dot(c1, c1))
+                    n_used = 3
+                    if len(elem_obj.nodes) >= 4:
+                        p3 = project.node_xyz(elem_obj.nodes[3])
+                        c2 = _cross(_sub(p2, p0), _sub(p3, p0))
+                        area += 0.5 * math.sqrt(_dot(c2, c2))
+                        n_used = 4
+                    nrm = _norm(c1)
+                    fv = el.value * area / float(n_used)
+                    for tn in elem_obj.nodes[:n_used]:
+                        A(f"  load {tn} {_num(fv * nrm[0])} {_num(fv * nrm[1])} {_num(fv * nrm[2])} 0 0 0")
+                continue
+            if el.kind == "uniform" and el.trapezoid:
+                n_div = 11
+                length = project.element_length(elem_obj)
+                if length > 0:
+                    w1y, w1z, w1x = _local_components(project, elem_obj, el.direction, el.value, el.value2, False)
+                    w2y, w2z, w2x = _local_components(project, elem_obj, el.direction, el.value2, el.value2, False)
+                    seg = length / n_div
+                    for i_d in range(n_div):
+                        xL = (i_d + 0.5) / n_div
+                        wy = w1y + (w2y - w1y) * xL
+                        wz = w1z + (w2z - w1z) * xL
+                        wx = w1x + (w2x - w1x) * xL
+                        A(f"  eleLoad -ele {el.elem} -type -beamPoint {_num(wy * seg)} "
+                          f"{_num(wz * seg)} {_num(min(max(xL, 1e-4), 1 - 1e-4))} {_num(wx * seg)}")
+            elif el.kind == "uniform":
+                wy, wz, wx = _local_components(project, elem_obj, el.direction, el.value, el.value2, False)
+                A(f"  eleLoad -ele {el.elem} -type -beamUniform {_num(wy)} {_num(wz)} {_num(wx)}")
             elif el.kind == "point":
-                py, pz, _px = _local_components(project, project.elements[el.elem],
-                                                el.direction, el.value, el.value2, False)
+                py, pz, px = _local_components(project, elem_obj, el.direction, el.value, el.value2, False)
                 A(f"  eleLoad -ele {el.elem} -type -beamPoint {_num(py)} "
-                  f"{_num(pz)} {_num(el.position)}")
+                  f"{_num(pz)} {_num(min(max(el.position, 1e-4), 1 - 1e-4))} {_num(px)}")
         sw = project.self_weight.get(case, 0.0)
         if abs(sw) > 1e-12:
             A(f"  # self weight, factor {_num(sw)}")
@@ -2313,15 +2675,30 @@ def export_tcl(project: Project) -> str:
                             A(f"  load {t} 0 0 {_num(f)}")
                         else:
                             A(f"  load {t} 0 0 {_num(f)} 0 0 0")
-                elif e.kind == "truss":
+                elif e.kind in ("truss", "cable"):
                     f = -w_unit * sec.A * project.element_length(e) / 2.0
                     for t in e.nodes[:2]:
                         A(f"  load {t} 0 0 {_num(f)} 0 0 0")
                 elif e.kind == "shell":
-                    continue
+                    if len(e.nodes) < 3:
+                        continue
+                    p0 = project.node_xyz(e.nodes[0])
+                    p1 = project.node_xyz(e.nodes[1])
+                    p2 = project.node_xyz(e.nodes[2])
+                    c1 = _cross(_sub(p1, p0), _sub(p2, p0))
+                    area = 0.5 * math.sqrt(_dot(c1, c1))
+                    n_used = 3
+                    if len(e.nodes) >= 4:
+                        p3 = project.node_xyz(e.nodes[3])
+                        c2 = _cross(_sub(p2, p0), _sub(p3, p0))
+                        area += 0.5 * math.sqrt(_dot(c2, c2))
+                        n_used = 4
+                    f = -w_unit * area * e.thickness / float(n_used)
+                    for t in e.nodes[:n_used]:
+                        A(f"  load {t} 0 0 {_num(f)} 0 0 0")
                 else:
-                    wy, wz, _wx = _project_vec(project, e, (0.0, 0.0, -w_unit * sec.A))
-                    A(f"  eleLoad -ele {e.tag} -type -beamUniform {_num(wy)} {_num(wz)}")
+                    wy, wz, wx = _project_vec(project, e, (0.0, 0.0, -w_unit * sec.A))
+                    A(f"  eleLoad -ele {e.tag} -type -beamUniform {_num(wy)} {_num(wz)} {_num(wx)}")
         A("}")
         ts += 1
 

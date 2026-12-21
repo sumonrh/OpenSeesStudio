@@ -121,17 +121,27 @@
           <li><b>Truss / Tension-only / Compression-only / Cable (corotTruss)</b>: 2-node axial members.</li>
           <li><b>Nonlinear Frame (forceBeamColumn / dispBeamColumn)</b>: 2-node fiber-section frame
               with selectable integration (Lobatto, Legendre, NewtonCotes, Radau).</li>
-          <li><b>Shell (ShellMITC4, ShellDKGQ, ShellNLDKGQ, ShellDKGT, ShellNLDKGT)</b>: 4-node quad
-              or 3-node triangle plate/shell elements.</li>
+          <li><b>Shell (ShellDKGQ default, ShellMITC4, ShellNLDKGQ, ShellDKGT, ShellNLDKGT)</b>: 4-node quad
+              or 3-node triangle plate/shell elements. <code>ShellDKGQ</code> is the default for quad slabs
+              and composite bridge decks because it avoids bilinear shear locking against cubic girders.</li>
           <li><b>3D Solids (stdBrick, bbarBrick, SSPbrick, FourNodeTetrahedron)</b>: 8-node hexahedral
               bricks or 4-node tetrahedra using <code>ElasticIsotropic</code>.</li>
+        </ul>
+        <h3>Intuitive Draw Solid Modes</h3>
+        <p>Select <b>Draw Solid</b> on the <b>Node/Element</b> tab and choose a draw mode in the side panel:</p>
+        <ul>
+          <li><b>Extrude rectangle (2 clicks)</b>: Click two opposite base corners to extrude a prism by <code>(dX, dY, dZ)</code> with divisions <code>nx/ny/nz</code>.</li>
+          <li><b>Extrude face (4 clicks)</b>: Click 4 face nodes in order to extrude them along <code>(dX, dY, dZ)</code>.</li>
+          <li><b>2-point box (2 clicks)</b>: Click two opposite 3D corners to generate a brick or tet mesh.</li>
+          <li><b>Pick nodes (8 / 4 clicks)</b>: 8-node bricks are automatically ordered into a positive-Jacobian topology regardless of pick order.</li>
+          <li><b>Snap to workplane grid</b>: Enable to click directly on an empty workplane at elevation <code>Workplane Z</code> with configurable grid step.</li>
         </ul>
         <h3>Beam Orientation (<code>vecxz</code>)</h3>
         <p>By default, <b>Automatic</b> uses global <code>+Z</code> for horizontal/inclined members
         and global <code>+X</code> for vertical columns. Uncheck Automatic to specify a custom
         <code>vecxz</code> vector.</p>
-        <p>In <b>Draw Mode</b>, press <code>Backspace</code> to undo the last picked node, right-click
-        to finish a chain, or <code>Esc</code> to exit drawing.</p>
+        <p>In <b>Draw Mode</b>, press <code>Backspace</code> to undo the last picked node, right-drag
+        to orbit, stationary right-click to finish, or <code>Esc</code> to exit drawing.</p>
         </section><section id='wizards'><div class='crumb'>Geometry &amp; Modeling</div><h2>Structure Wizards</h2>
         <p>The <b>Structure</b> tab provides parametric generators for rapid model creation:</p>
         <ul>
@@ -139,24 +149,32 @@
               base fixity, and member sections.</li>
           <li><b>2D Truss / 3D Space Truss</b>: Warren/Pratt/Howe topologies with out-of-plane
               restraints automatically applied for 2D trusses.</li>
-          <li><b>Multi-Span Girder Bridge</b>: Longitudinal spans, girder spacing, diaphragms,
-              deck slab/grillage, pier supports, and optional traffic lanes.</li>
+          <li><b>Multi-Span Girder Bridge</b>: Uniform or variable span lengths, girder spacing,
+              skew angle, vertical curve rise/sag, deck overhangs, composite <code>ShellDKGQ</code> deck
+              slabs, pier supports, auto-generated traffic lanes with a moving-load case, and optional
+              CSA S6-19 Table 3.1 bridge load combinations.</li>
           <li><b>Solid Block</b>: Generates structured 3D brick (8-node) or tetrahedral (4-node)
               solid meshes with base restraints.</li>
         </ul>
         </section><section id='meshing'><div class='crumb'>Geometry &amp; Modeling</div><h2>Meshing, Subdivide &amp; Intersect</h2>
         <h3>Shell Meshing</h3>
         <p>Open <b>Node/Element &gt; Mesh Shell</b> to mesh selected shells or create a new
-        rectangular patch in the XY, XZ, or YZ plane using:</p>
+        patch in the XY, XZ, or YZ plane (defaulting to <code>ShellDKGQ</code>) using:</p>
         <ul>
           <li><b>Structured Quad (OpenSees <code>block2D</code>)</b>: <code>nx &times; ny</code> quad grid.</li>
-          <li><b>Mapped Quad (<code>mesh('quad')</code>)</b> or <b>Unstructured Tri (<code>mesh('tri')</code>)</b>: target mesh size.</li>
-          <li><b>Structured Tri</b>: Diagonal-split triangular mesh.</li>
+          <li><b>All-Quad (<code>auto_quad</code>)</b>: Conforming all-quad mesh with optional rectangular or circular openings/holes.</li>
+          <li><b>Quad-Dominant Paving (<code>paving_quad</code>)</b>: Advancing-front quad-dominant mesh supporting openings.</li>
+          <li><b>Constrained Delaunay Tri (<code>delaunay_tri</code>)</b>: Quality-refined triangular mesh supporting concave polygons and openings.</li>
+          <li><b>Transfinite Coons Patch (<code>coons_patch</code>)</b>: Curved-edge quad patch with optional edge grading.</li>
+          <li><b>Mapped Quad (<code>mesh('quad')</code>)</b>, <b>Unstructured Tri (<code>mesh('tri')</code>)</b>, or <b>Structured Tri</b>.</li>
+          <li>Enable <b>Conform to boundary beams</b> to split framing beams at new mesh boundary nodes.</li>
         </ul>
-        <h3>Solid Meshing</h3>
-        <p>Open <b>Node/Element &gt; Mesh Solid</b> to generate structured brick blocks
-        (<code>block3D</code>) or refine existing bricks into 5-tet (Kuhn), 6-tet (Freudenthal),
-        or 1&rarr;8 tetrahedral refinements.</p>
+        <h3>Solid Meshing &amp; Quality Diagnostics</h3>
+        <p>Open <b>Node/Element &gt; Mesh Solid</b> to generate graded brick blocks
+        (<code>block3D</code> with X/Y/Z bias), 5-tet (Kuhn), 6-tet (Freudenthal), 1&rarr;8 tetrahedral
+        refinements, or <b>Polygon-to-Tet Extrusion</b> (<code>poly_tet</code>) from arbitrary footprints.
+        After meshing or extruding, aspect ratios, inverted solids, and hanging nodes are summarized in
+        the status bar and flagged by <b>Check Model</b>.</p>
         <h3>Subdivide &amp; Intersect</h3>
         <ul>
           <li><b>Subdivide</b>: Splits selected 2-node beams/trusses into equal segments and carries
@@ -168,8 +186,12 @@
         <ul>
           <li><b>Copy / Move (C)</b>: Translate selected nodes (and optionally connected elements)
               by <code>(&Delta;X, &Delta;Y, &Delta;Z)</code> for any number of repetitions.</li>
+          <li><b>Extrude</b>: Universal translate or revolve extrusion tool generating lines from nodes
+              (<code>node_to_line</code>), shells from lines (<code>line_to_shell</code>), or conforming
+              bricks/tets from shells (<code>shell_to_solid</code>), with optional source removal.</li>
           <li><b>Mirror (M)</b>: Reflect selected geometry across an XY, XZ, or YZ plane at a
               chosen coordinate offset.</li>
+          <li><b>Renumber</b>: Sequentially renumber elements or nodes along a connected path or coordinate axis.</li>
           <li><b>Model Tables (T)</b>: Edit every node, support, material, section, element,
               load case, nodal load, element load, and combination in a tabbed spreadsheet with
               <code>Ctrl+C</code> / <code>Ctrl+V</code> clipboard support.</li>
@@ -277,16 +299,22 @@
               crest/sag profiles with superelevation), lane width, lateral eccentricity/offset,
               wheel spacing, traffic direction (Both / Forward / Backward), and transverse
               load distribution (Auto, Multi-Girder Lever Rule, Cross-Beam, Direct 3D Shell,
-              Single-Girder Eccentric Spine, or 1D Beam). Includes <b>Auto-Sort Selected Elements</b>
+              Single-Girder Eccentric Spine, or 1D Beam). Includes <b>Duplicate Lane</b>,
+              <b>Auto-Generate Lanes Across Deck</b>, <b>Auto-Sort Selected Elements</b>
               (even on branched grillages), one-click <b>Renumber Path</b>, and real-time 3D
               viewport preview of the shaded lane ribbon and wheel tracks.</li>
           <li><b>Step 3 — Moving Load Cases</b>: Combine vehicles, multiple lanes, scale factors,
               min/max loaded lanes, CSA S6-19 Cl. 3.8.4.5 DLA (with Cl. 3.8.4.1(a) unfavorable
-              axle neglect and Cl. 3.8.4.5.4 0.70× wood reduction), and Table 3.6 Multi-Presence
-              Factors (1.00 / 0.90 / 0.80 / 0.70 / 0.60 / 0.55). Solve full 3D OpenSeesPy
-              envelopes across all girders, view 3D envelopes in the viewport, or export any
-              governing truck placement to a static OpenSees load case.</li>
+              axle neglect and unified multiplier <code>d</code>), and Table 3.6 Multi-Presence
+              Factors (1.00 / 0.90 / 0.80 / 0.70 / 0.60 / 0.55). Run moving-load analysis from the
+              global <b>Run Analysis</b> dialog.</li>
         </ol>
+        <h3>Moving Load Results &amp; Design Combinations</h3>
+        <p>After running a 3D moving-load analysis, click <b>Results &gt; ML Results</b> to open the
+        <b>Moving Load Results</b> viewer: inspect element force envelopes (<code>My, Vz, Mz, Vy, Fx, Mx</code>),
+        support reactions, and nodal displacements; plot envelopes in 3D; overlay the governing truck's
+        3D wheel loads; export any governing placement to a static load case; or generate CSA S6-19
+        <code>DL + LL Max/Min</code> combinations for direct static solving and member design checks.</p>
         </section><section id='static_modal'><div class='crumb'>Analysis</div><h2>Static Analysis, Modal &amp; Model Check</h2>
         <ul>
           <li><b>Model Check</b>: Verifies connectivity, orphan nodes, missing material/section

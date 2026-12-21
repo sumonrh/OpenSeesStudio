@@ -215,7 +215,7 @@ class PushoverResultsDialog(QDialog):
         for row, step in enumerate(self.results.steps):
             yielded = sum(
                 1 for tag, moments in step.hinge_moments.items()
-                if max(moments, default=0.0) > 0.98 * self.results.hinge_yield.get(tag, 1e99))
+                if max((abs(m) for m in moments), default=0.0) > 0.98 * self.results.hinge_yield.get(tag, 1e99))
             values = [str(step.step), fmt(UNITS.length(step.displacement), 4),
                       fmt(UNITS.force(step.base_shear), 3),
                       fmt(self.results.max_hinge_rotation(step), 6), str(yielded)]
@@ -251,7 +251,7 @@ class PushoverResultsDialog(QDialog):
             moms = step.hinge_moments.get(tag, [0.0, 0.0])
             yield_m = self.results.hinge_yield.get(tag, 0.0)
             for end, (rot, mom) in enumerate(zip(rots, moms)):
-                state = "Yielding" if mom > 0.98 * yield_m > 0 else "Elastic"
+                state = "Yielding" if abs(mom) > 0.98 * yield_m > 0 else "Elastic"
                 rows.append([tag, "i" if end == 0 else "j",
                              fmt(rot, 6), fmt(UNITS.moment(mom), 3),
                              fmt(UNITS.moment(yield_m), 3), state])
@@ -286,7 +286,7 @@ class PushoverResultsDialog(QDialog):
             for step in self.results.steps:
                 yielded = sum(
                     1 for tag, moments in step.hinge_moments.items()
-                    if max(moments, default=0.0)
+                    if max((abs(m) for m in moments), default=0.0)
                     > 0.98 * self.results.hinge_yield.get(tag, 1e99))
                 writer.writerow([step.step, UNITS.length(step.displacement),
                                  UNITS.force(step.base_shear),

@@ -13,7 +13,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QDialog, QFileDialog,
                                QTextEdit, QVBoxLayout, QWidget)
 
 from . import theme
-from .model import Project, SOLID_KINDS, SOLID_OPENSEES, fmt
+from .model import DEVICE_KINDS, Project, SOLID_KINDS, SOLID_OPENSEES, fmt
 from .opsgen import ModalResults, StaticResults
 from .units import UNITS
 
@@ -119,8 +119,11 @@ class ResultsDialog(QDialog):
         r = self.static
         assert r is not None
 
-        peak_node = max(r.displacements, key=lambda t: max(abs(v) for v in r.displacements[t]),
-                        default=0)
+        peak_node = max(
+            r.displacements,
+            key=lambda t: max((abs(v) for v in r.displacements[t][:3]), default=0.0),
+            default=0,
+        )
         rows = [
             ["Scenario", r.scenario],
             ["Nodes", len(self.project.nodes)],
@@ -175,12 +178,22 @@ class ResultsDialog(QDialog):
                     srows.append([tag, SOLID_OPENSEES.get(kind, kind),
                                   *[_num(UNITS.stress(v)) for v in (sxx, syy, szz, sxy, syz, szx, svm)]])
                 continue
-            if kind == "truss":
+            if kind in ("truss", "cable"):
                 if f:
-                    frows.append([tag, "Truss", "axial", _num(UNITS.force(f[0])),
+                    frows.append([tag, kind.capitalize(), "axial", _num(UNITS.force(f[0])),
                                   "", "", "", "", ""])
+            elif kind == "shell":
+                if f:
+                    vals = [_num(UNITS.force(v)) for v in f[:3]] + [_num(UNITS.moment(v)) for v in f[3:6]]
+                    vals += [""] * max(0, 6 - len(vals))
+                    frows.append([tag, "Shell", "resultant"] + vals[:6])
+            elif kind in DEVICE_KINDS:
+                if f:
+                    frows.append([tag, kind.capitalize(), "i",
+                                  *[_num(UNITS.force(v)) for v in (list(f[:3]) + [0.0, 0.0, 0.0])[:3]],
+                                  *[_num(UNITS.moment(v)) for v in (list(f[3:6]) + [0.0, 0.0, 0.0])[:3]]])
             elif len(f) >= 12:
-                frows.append([tag, "Beam", "i",
+                frows.append([tag, kind.replace("_", " ").title(), "i",
                               *[_num(UNITS.force(v)) for v in f[0:3]],
                               *[_num(UNITS.moment(v)) for v in f[3:6]]])
                 frows.append(["", "", "j",
@@ -267,8 +280,23 @@ class ResultsDialog(QDialog):
                     kind = self.static.element_kind.get(tag, "")
                     if kind in SOLID_KINDS:
                         continue
-                    if kind == "truss":
+                    if kind in ("truss", "cable"):
                         w.writerow([tag, kind, UNITS.force(f[0]) if f else ""] + [""] * 11)
+                        continue
+                    if kind == "shell":
+                        svals = ([UNITS.force(v) for v in f[0:3]] +
+                                 [UNITS.moment(v) for v in f[3:6]])
+                        w.writerow([tag, kind] + svals + [""] * max(0, 12 - len(svals)))
+                        continue
+                    if kind in DEVICE_KINDS:
+                        pad = list(f) + [0.0] * max(0, 12 - len(f))
+                        vals = ([UNITS.force(v) for v in pad[0:3]] +
+                                [UNITS.moment(v) for v in pad[3:6]] +
+                                [UNITS.force(v) for v in pad[6:9]] +
+                                [UNITS.moment(v) for v in pad[9:12]])
+                        w.writerow([tag, kind] + vals)
+                        continue
+                    if len(f) < 12:
                         continue
                     vals = ([UNITS.force(v) for v in f[0:3]] +
                             [UNITS.moment(v) for v in f[3:6]] +

@@ -152,7 +152,7 @@ class LaneSectionPreview(QWidget):
         mid = ((start[0] + end[0]) / 2, (start[1] + end[1]) / 2,
                (start[2] + end[2]) / 2)
         lane = Lane(1, "", start, end, self.offset)
-        center = lane.shifted_point(mid, 0.0)
+        center = lane.shifted_point(mid, self.offset)
         p.setPen(QPen(QColor("#16a34a"), 2.4))
         p.drawLine(QPointF(sx(center[1]), deck_y - 42),
                    QPointF(sx(center[1]), deck_y + 12))
