@@ -1,0 +1,490 @@
+{
+  "format": "OpenSeesStudio",
+  "version": 1,
+  "title": "Two-Column RC Bent - Pushover",
+  "units": "kN-mm-t",
+  "nodes": [
+    {
+      "tag": 1,
+      "x": 2000.0,
+      "y": 0.0,
+      "z": 0.0,
+      "support": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "spring": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "tag": 2,
+      "x": 10000.0,
+      "y": 0.0,
+      "z": 0.0,
+      "support": [
+        true,
+        true,
+        true,
+        true,
+        true,
+        true
+      ],
+      "spring": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "tag": 3,
+      "x": 2000.0,
+      "y": 0.0,
+      "z": 10000.0,
+      "support": [
+        false,
+        true,
+        false,
+        true,
+        false,
+        true
+      ],
+      "spring": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "tag": 4,
+      "x": 10000.0,
+      "y": 0.0,
+      "z": 10000.0,
+      "support": [
+        false,
+        true,
+        false,
+        true,
+        false,
+        true
+      ],
+      "spring": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "tag": 5,
+      "x": 0.0,
+      "y": 0.0,
+      "z": 10000.0,
+      "support": [
+        false,
+        true,
+        false,
+        true,
+        false,
+        true
+      ],
+      "spring": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "tag": 6,
+      "x": 4000.0,
+      "y": 0.0,
+      "z": 10000.0,
+      "support": [
+        false,
+        true,
+        false,
+        true,
+        false,
+        true
+      ],
+      "spring": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "tag": 7,
+      "x": 6000.0,
+      "y": 0.0,
+      "z": 10000.0,
+      "support": [
+        false,
+        true,
+        false,
+        true,
+        false,
+        true
+      ],
+      "spring": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "tag": 8,
+      "x": 8000.0,
+      "y": 0.0,
+      "z": 10000.0,
+      "support": [
+        false,
+        true,
+        false,
+        true,
+        false,
+        true
+      ],
+      "spring": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "tag": 9,
+      "x": 12000.0,
+      "y": 0.0,
+      "z": 10000.0,
+      "support": [
+        false,
+        true,
+        false,
+        true,
+        false,
+        true
+      ],
+      "spring": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "elements": [
+    {
+      "tag": 1,
+      "kind": "beam",
+      "nodes": [
+        1,
+        3
+      ],
+      "mat": 1,
+      "sec": 1,
+      "vecxz": null,
+      "thickness": 100.0,
+      "group": ""
+    },
+    {
+      "tag": 2,
+      "kind": "beam",
+      "nodes": [
+        2,
+        4
+      ],
+      "mat": 1,
+      "sec": 1,
+      "vecxz": null,
+      "thickness": 100.0,
+      "group": ""
+    },
+    {
+      "tag": 3,
+      "kind": "beam",
+      "nodes": [
+        5,
+        3
+      ],
+      "mat": 1,
+      "sec": 2,
+      "vecxz": null,
+      "thickness": 100.0,
+      "group": ""
+    },
+    {
+      "tag": 4,
+      "kind": "beam",
+      "nodes": [
+        3,
+        6
+      ],
+      "mat": 1,
+      "sec": 2,
+      "vecxz": null,
+      "thickness": 100.0,
+      "group": ""
+    },
+    {
+      "tag": 5,
+      "kind": "beam",
+      "nodes": [
+        6,
+        7
+      ],
+      "mat": 1,
+      "sec": 2,
+      "vecxz": null,
+      "thickness": 100.0,
+      "group": ""
+    },
+    {
+      "tag": 6,
+      "kind": "beam",
+      "nodes": [
+        7,
+        8
+      ],
+      "mat": 1,
+      "sec": 2,
+      "vecxz": null,
+      "thickness": 100.0,
+      "group": ""
+    },
+    {
+      "tag": 7,
+      "kind": "beam",
+      "nodes": [
+        8,
+        4
+      ],
+      "mat": 1,
+      "sec": 2,
+      "vecxz": null,
+      "thickness": 100.0,
+      "group": ""
+    },
+    {
+      "tag": 8,
+      "kind": "beam",
+      "nodes": [
+        4,
+        9
+      ],
+      "mat": 1,
+      "sec": 2,
+      "vecxz": null,
+      "thickness": 100.0,
+      "group": ""
+    }
+  ],
+  "materials": [
+    {
+      "tag": 1,
+      "name": "Concrete C30",
+      "kind": "Elastic",
+      "E": 30.0,
+      "nu": 0.2,
+      "rho": 2.5e-09,
+      "fy": 0.235,
+      "b": 0.01,
+      "fc": 0.03,
+      "epsc0": -0.002,
+      "fpcu": -0.006,
+      "epsU": -0.02
+    }
+  ],
+  "sections": [
+    {
+      "tag": 1,
+      "name": "Column D1500",
+      "shape": "Circle",
+      "b": 300.0,
+      "h": 600.0,
+      "d": 1500.0,
+      "t": 12.0,
+      "tw": 10.0,
+      "tf": 15.0,
+      "A": 1767145.8676442585,
+      "Iy": 248504887637.47388,
+      "Iz": 248504887637.47388,
+      "J": 497009775274.94775,
+      "catalog": "Custom",
+      "designation": "",
+      "family": "",
+      "cy": 0.0,
+      "cz": 0.0
+    },
+    {
+      "tag": 2,
+      "name": "Cap 1700x2200",
+      "shape": "Rectangle",
+      "b": 1700.0,
+      "h": 2200.0,
+      "d": 400.0,
+      "t": 12.0,
+      "tw": 10.0,
+      "tf": 15.0,
+      "A": 3740000.0,
+      "Iy": 1508466666666.6667,
+      "Iz": 900716666666.6666,
+      "J": 1901037781283.795,
+      "catalog": "Custom",
+      "designation": "",
+      "family": "",
+      "cy": 0.0,
+      "cz": 0.0
+    }
+  ],
+  "cases": [
+    {
+      "name": "DL",
+      "kind": "Dead",
+      "note": "Superstructure + self-weight"
+    },
+    {
+      "name": "LAT",
+      "kind": "Seismic",
+      "note": "Pushover reference load"
+    }
+  ],
+  "nodal_loads": [
+    {
+      "tag": 1,
+      "node": 3,
+      "case": "DL",
+      "values": [
+        0.0,
+        0.0,
+        -8000.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "tag": 2,
+      "node": 4,
+      "case": "DL",
+      "values": [
+        0.0,
+        0.0,
+        -8000.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "tag": 3,
+      "node": 7,
+      "case": "LAT",
+      "values": [
+        1.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "elem_loads": [],
+  "self_weight": {
+    "DL": 1.0
+  },
+  "combos": [],
+  "hinge_defs": [
+    {
+      "tag": 1,
+      "name": "Column base hinge (20M@100)",
+      "material": "Concrete02",
+      "family": "Concrete",
+      "length_ratio": 0.15,
+      "params": {
+        "fpc": -0.04089,
+        "epsc0": -0.00563,
+        "fpcu": -0.008178,
+        "epsU": -0.019,
+        "lambda": 0.1,
+        "ft": 0.003,
+        "Ets": 1.5
+      }
+    },
+    {
+      "tag": 2,
+      "name": "Cap hinge (20M@100)",
+      "material": "Concrete02",
+      "family": "Concrete",
+      "length_ratio": 0.25,
+      "params": {
+        "fpc": -0.038411,
+        "epsc0": -0.004804,
+        "fpcu": -0.007682,
+        "epsU": -0.02,
+        "lambda": 0.1,
+        "ft": 0.003,
+        "Ets": 1.5
+      }
+    }
+  ],
+  "hinge_assignments": [
+    {
+      "element": 1,
+      "hinge": 1
+    },
+    {
+      "element": 2,
+      "hinge": 1
+    }
+  ],
+  "settings": {
+    "static_steps": 1.0,
+    "modal_modes": 6,
+    "mass_from_density": true,
+    "last_case": "DL",
+    "last_combo": "",
+    "deformed_scale": null,
+    "force_unit": "kN",
+    "length_unit": "m",
+    "pushover": {
+      "gravity_case": "DL",
+      "lateral_case": "LAT",
+      "control_node": 7,
+      "control_dof": 1,
+      "target_displacement": 400.0,
+      "steps": 100
+    }
+  }
+}
