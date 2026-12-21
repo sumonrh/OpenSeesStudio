@@ -17,7 +17,7 @@
 
 <br />
 
-<img src="docs/main.png" alt="OpenSees Studio main workspace with 3D extruded steel frame" width="100%" />
+<img src="docs/main.png" alt="OpenSees Studio main workspace with 2-span composite ShellDKGQ girder bridge and 3D moving-load moment envelopes" width="100%" />
 
 </div>
 
@@ -43,6 +43,21 @@
 
 ## Visual Tour
 
+### New in `v1.0.35-alpha`: Advanced Meshing, Solid Drawing & CSA S6-19 Design
+
+| All-Quad Opening Mesh, Graded 3D Solids & Draw Solid Panel | CSA S6-19 Member Design D/C Ratio Overlay |
+| :---: | :---: |
+| ![Advanced shell and solid meshing with Draw Solid panel](docs/meshing_solid.png) | ![CSA S6-19 steel design D/C ratios in 3D viewport](docs/csa_design.png) |
+| **Composite `ShellDKGQ` Skewed/Curved Bridge & 3D Lanes** | **Tabbed Section Editor & Template Material Library** |
+| ![Composite girder bridge wizard with 3D traffic lanes](docs/template_bridge.png) | ![Tabbed AISC and CISC standard section editor](docs/section_dialog.png) |
+
+<details>
+<summary>View Template Material Library screenshot</summary>
+
+![Template Material Library with kg/m3 density and auto-calculated shear modulus](docs/material_dialog.png)
+
+</details>
+
 ### Analysis & Post-Processing
 
 | Beam Force Diagrams (`My`, `Mz`, `Vy`, `Vz`, `Fx`, `Mx`) | Support Reaction Diagrams (`Fx–Fxyz`, `Mx–Mxyz`) |
@@ -50,14 +65,6 @@
 | ![Beam force diagrams](docs/beam_diagrams.png) | ![Support reaction diagrams](docs/reactions.png) |
 | **Deformed Shape Overlay** | **Unified Static + Modal Results Table** |
 | ![Deformation for a load combination](docs/deformation.png) | ![Combined static and modal results table](docs/results_table.png) |
-
-### 3D Modeling, Wizards & Extruded Sections
-
-| Extruded 3D Space Truss | Multi-Span Girder Bridge Grillage |
-| :---: | :---: |
-| ![Extruded 3D truss](docs/extruded.png) | ![Girder bridge template](docs/template_bridge.png) |
-| **3D Moment Frame Wizard** | **AISC & CISC Standard Section Library** |
-| ![3D frame template](docs/template_frame3d.png) | ![Standard steel section library](docs/section_dialog.png) |
 
 ---
 
@@ -96,15 +103,15 @@
 
 ## Bridge Live Load
 
-OpenSees has no native moving-truck or influence-line engine. OpenSees Studio includes a dedicated **Bridge Live-Load Analyzer** built on a continuous Euler-Bernoulli beam influence-line solver:
+OpenSees has no native moving-truck or influence-line engine. OpenSees Studio includes a full **3D OpenSeesPy Bridge Moving-Load Analyzer** (plus a fast 1D continuous-beam influence-line solver) with a guided 3-step **Moving Load Manager** and dedicated **Moving Load Results** viewer:
 
-| Moving-Truck & Lane Envelopes | Influence Lines |
+| 3-Step Moving Load Manager (3D Traffic Lanes & Preview) | Moving Load Results Viewer (Envelopes, Reactions & Export) |
 | :---: | :---: |
-| ![Bridge live load envelopes](docs/live_load.png) | ![Live-load influence lines](docs/live_load_influence.png) |
+| ![3D Moving Load Manager Step 2 Traffic Lanes](docs/moving_load_3d.png) | ![Moving Load Results dialog with element envelopes and governing placements](docs/moving_load_results.png) |
 
-- **Model-driven:** Automatically reads support locations, span lengths, and mean `E`/`I` from any selected continuous beam chain in the 3D model.
-- **Vehicles & Lanes (`Load` tab):** Built-in **CL-625**, **BCL-625** (variable 6.6–18 m axle 3–4 spacing), and custom 1–20 axle vehicles; straight or curved traffic lanes with lateral wheel-line offset; auto selected-axle DLA (40/30/25%) with manual override and `d` multiplier; bi-directional truck sweeps.
-- **Viewport Envelopes:** Generates **LL Max**, **LL Min**, and **LL All** result cases with simultaneous moment (`My`) and shear (`Vz`) envelopes rendered directly along the 3D bridge chain.
+- **Vehicles (`Load > Vehicles`):** Built-in **CL-625**, **BCL-625** (variable 6.6–18 m axle spacing), and **CL-800** presets plus a custom 1–20 axle editor with live elevation and plan wheel-footprint diagrams, transverse wheel gauge, and accompanying lane load (`0.80 × truck + 9.0 kN/m`).
+- **3D Traffic Lanes (`Load > Traffic Lanes`):** Straight, curved, or vertical crest/sag lanes with lateral eccentricity, superelevation, transverse load distribution (**Direct 3D Shell**, **Multi-Girder Lever Rule**, **Cross-Beam**, **Eccentric Spine**), **Duplicate Lane**, **Auto-Generate Lanes Across Deck**, **Auto-Sort Selected Elements**, and one-click **Renumber Path**.
+- **Envelopes, Governing Trucks & CSA S6-19 Combos:** Runs in the global **Run Analysis** dialog; **Results > ML Results** displays element envelopes (`My, Vz, Mz, Vy, Fx, Mx`), support reactions, and displacements, overlays the governing truck's 3D wheels, exports governing placements to static load cases, and generates **`DL + LL Max/Min`** CSA S6-19 combinations usable directly in static analysis and member design checks.
 
 ---
 
@@ -118,10 +125,10 @@ OpenSees has no native moving-truck or influence-line engine. OpenSees Studio in
 - **Spreadsheet Tables & Drag-and-Drop:** Excel-compatible `Ctrl+C` / `Ctrl+V` model tables for every entity; drag materials, sections, or hinges directly from the Model tree onto selected elements.
 
 ### Modeling & Libraries
-- **Wizards:** 2D/3D Frame, 2D/3D Truss, and Multi-Span Girder Bridge grillage.
-- **Elements:** `elasticBeamColumn`, `forceBeamColumn` & `dispBeamColumn` (fibre sections, Lobatto/Legendre/NewtonCotes/Radau integration), standard/tension-only/compression-only trusses, `corotTruss` cables, `ShellMITC4` shells, `elastomericBearingBoucWen` bearings, `LeadRubberX` isolators, and `ViscousDamper`/`BilinearOilDamper` links.
+- **Wizards:** 2D/3D Frame, 2D/3D Truss, 3D Solid Block, and upgraded **Multi-Span Girder Bridge** (variable spans, skew, vertical curve, deck overhangs, composite `ShellDKGQ` deck, auto traffic lanes, and CSA S6-19 combos).
+- **Elements & Meshing:** `elasticBeamColumn`, `forceBeamColumn` & `dispBeamColumn` (fibre sections), standard/tension-only/compression-only trusses, `corotTruss` cables, `ShellDKGQ` (default) / `ShellMITC4` / `ShellNLDKGQ` / `ShellDKGT` shells, 3D solids (`stdBrick`, `bbarBrick`, `SSPbrick`, `FourNodeTetrahedron`), bearings/isolators/dampers, **All-Quad / Paving / Constrained Delaunay (with openings) / Coons Patch** shell meshing, graded solid meshing, universal **Extrude** (`Node → Line → Shell → Solid`, translate & revolve), intuitive **Draw Solid** modes with workplane grid snap, and **Mesh Quality Diagnostics**.
 - **Boundary & Springs:** 6-DOF supports, `zeroLength` Elastic / `MultiLinear` / `PySimple1` point springs (standard, tension-only, compression-only), `rigidLink`, `equalDOF`, and `rigidDiaphragm`.
-- **Sections & Materials:** Full **AISC (USA)** and **CISC (Canada)** steel catalogs, custom parametric shapes, and `Elastic`, `ElasticPP`, `Steel02`, `Concrete02` materials (plus 20 OpenSees uniaxial/moment-rotation hinge families).
+- **Sections, Materials & CSA S6-19 Design:** Tabbed **AISC (USA)** and **CISC (Canada)** steel section editor + custom parametric shapes; template **Material Library** (`Steel`, `Concrete`, `Aluminum`, `Timber`, `Rebar`, `Custom` in `kg/m³` with auto `G`); built-in **CSA S6-19** member design checks for **Steel (Sec. 10)**, **Aluminum (Sec. 17)**, **Reinforced Concrete with 3D P-M-M (Sec. 8)**, and **Timber (Sec. 9)**; plus **F1 context-aware Help**.
 - Full inventory and roadmap: [`docs/OPENSEES_TYPES.md`](docs/OPENSEES_TYPES.md) · [`docs/ANALYSIS_ROADMAP.md`](docs/ANALYSIS_ROADMAP.md).
 
 ### Analysis & Post-Processing
@@ -163,7 +170,7 @@ Internal storage, solver execution, `.ospj` files, Tcl export, and the MCP serve
 
 ## MCP Server (AI Agents)
 
-`mcp_server/` exposes **101 tools** over the **Model Context Protocol** (stdio transport), enabling AI coding agents (Antigravity, Claude Desktop, OpenCode, Cursor, etc.) to build models, assign materials/sections/hinges, run static/modal/pushover/time-history/response-spectrum/live-load analyses, import/export Tcl, and drive the live GUI.
+`mcp_server/` exposes **123 tools** over the **Model Context Protocol** (stdio transport), enabling AI coding agents (Antigravity, Claude Desktop, OpenCode, Cursor, etc.) to build models, mesh/extrude shells and solids, assign materials/sections/hinges, run static/modal/pushover/time-history/response-spectrum/3D moving-load analyses, run CSA S6-19 design checks, import/export Tcl, and drive the live GUI.
 
 ### Client Configuration (`mcpServers` JSON)
 
@@ -252,12 +259,12 @@ py -3.12 -m venv .venv
 <summary>Code signing & Project layout</summary>
 
 ### Optional Code Signing
-Set `$env:OSS_SIGN_PFX` (with optional `$env:OSS_SIGN_PASSWORD`) or `$env:OSS_SIGN_THUMBPRINT` before running `.\build.ps1` to SHA-256 timestamp-sign both executables and `dist\OpenSeesStudio-1.0.34-alpha-Setup.exe`.
+Set `$env:OSS_SIGN_PFX` (with optional `$env:OSS_SIGN_PASSWORD`) or `$env:OSS_SIGN_THUMBPRINT` before running `.\build.ps1` to SHA-256 timestamp-sign both executables and `dist\OpenSeesStudio-1.0.35-alpha-Setup.exe`.
 
 ### Project Layout
 ```text
 app/            PySide6 GUI, 3D viewport, wizards, calculators, OpenSeesPy engine, GUI bridge
-mcp_server/     113-tool MCP stdio server & GUI bridge client
+mcp_server/     123-tool MCP stdio server & GUI bridge client
 tests/          Closed-form solver verification, GUI workflows, MCP & bridge tests
 tools/          Icon renderer and screenshot capture utilities
 packaging/      Inno Setup installer script and MCP client config example
