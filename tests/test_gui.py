@@ -2316,6 +2316,73 @@ _mrdlg = MovingLoadResultsDialog(win.project, _mock_ml, win)
 check("MovingLoadResultsDialog populates envelopes & reactions",
       _mrdlg.env_table.rowCount() == 1 and _mrdlg.react_table.rowCount() == 1)
 _mrdlg.close(); _mrdlg.deleteLater()
+
+# Regression: double-clicking a single-node support group must not zoom to 1 mm
+from app import wizards as _wiz  # noqa: E402
+_sup_proj = Project()
+_sup_proj.materials = dict(win.project.materials)
+_sup_proj.sections = dict(win.project.sections)
+_mat_id = next(iter(_sup_proj.materials))
+_sec_id = next(iter(_sup_proj.sections))
+_wiz.generate(_sup_proj, {
+    "kind": "frame2d",
+    "bays_x": 3, "bays_y": 0, "storeys": 3,
+    "bay_width": 6000.0, "bay_depth": 0.0, "storey_height": 3500.0,
+    "mat": _mat_id, "col_sec": _sec_id, "beam_sec": _sec_id,
+})
+_base_nodes = sorted(n.tag for n in _sup_proj.nodes.values() if any(n.support))
+_pinned_tag = _base_nodes[-1]
+_sup_proj.nodes[_pinned_tag].support = [True, True, True, False, False, False]
+win.project = _sup_proj
+win.viewport.set_project(_sup_proj)
+win.refresh_all()
+def _find_tree_item(parent, key, tag):
+    for _i in range(parent.childCount()):
+        _ch = parent.child(_i)
+        _d = _ch.data(0, Qt.UserRole)
+        if _d and _d[0] == key and _d[1] == tag:
+            return _ch
+        _hit = _find_tree_item(_ch, key, tag)
+        if _hit is not None:
+            return _hit
+    return None
+_cam_before = (tuple(win.viewport.camera.target), win.viewport.camera.distance,
+               win.viewport.camera.yaw, win.viewport.camera.pitch)
+_pinned_item = _find_tree_item(win.tree.invisibleRootItem(), "support_group", (_pinned_tag,))
+check("Model tree lists single pinned support group", _pinned_item is not None)
+if _pinned_item is not None:
+    win.tree.setCurrentItem(_pinned_item)
+    win._tree_double(_pinned_item, 0)
+    check("Double-click single support selects pinned node",
+          win.viewport.sel_nodes == {_pinned_tag})
+    check("Double-click single support does not hide structure",
+          not win.viewport.hidden_nodes and not win.viewport.hidden_elements)
+    _cam_after = (tuple(win.viewport.camera.target), win.viewport.camera.distance,
+                  win.viewport.camera.yaw, win.viewport.camera.pitch)
+    check("Double-click support preserves camera angle and zoom",
+          _cam_after == _cam_before)
+_mat_item = _find_tree_item(win.tree.invisibleRootItem(), "material", _mat_id)
+_sec_item = _find_tree_item(win.tree.invisibleRootItem(), "section", _sec_id)
+if _mat_item is not None:
+    win.tree.setCurrentItem(_mat_item)
+    win._tree_double(_mat_item, 0)
+    check("Double-click material selects elements without moving camera",
+          bool(win.viewport.sel_elements)
+          and (tuple(win.viewport.camera.target), win.viewport.camera.distance,
+               win.viewport.camera.yaw, win.viewport.camera.pitch) == _cam_before)
+if _sec_item is not None:
+    win.tree.setCurrentItem(_sec_item)
+    win._tree_double(_sec_item, 0)
+    check("Double-click section selects elements without moving camera",
+          bool(win.viewport.sel_elements)
+          and (tuple(win.viewport.camera.target), win.viewport.camera.distance,
+               win.viewport.camera.yaw, win.viewport.camera.pitch) == _cam_before)
+from app import icons as _icons  # noqa: E402
+_aic = _icons.app_icon()
+check("app_icon provides multi-size pixmaps for Windows taskbar",
+      {16, 32, 48, 256}.issubset({s.width() for s in _aic.availableSizes()}))
+check("app_icon_path locates opensees_studio.ico",
+      bool(_icons.app_icon_path()) and _icons.app_icon_path().endswith("opensees_studio.ico"))
 app.processEvents()
 
 print()

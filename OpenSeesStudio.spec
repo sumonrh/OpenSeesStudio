@@ -48,6 +48,7 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[("app/assets/hysteresis", "app/assets/hysteresis"),
+           ("assets/opensees_studio.ico", "assets"),
            ("LICENSE.txt", "."),
            ("NOTICE.md", "."),
            ("DISCLAIMER.md", "."),

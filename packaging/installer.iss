@@ -1,7 +1,7 @@
 ; Inno Setup script for OpenSees Studio
 
 #define MyAppName "OpenSees Studio"
-#define MyAppVersion "1.0.35-alpha"
+#define MyAppVersion "1.0.36-alpha"
 #define MyAppPublisher "OpenSees Studio"
 #define MyAppExeName "OpenSeesStudio.exe"
 
@@ -49,12 +49,12 @@ Source: "..\dist\OpenSeesStudioMCP\*"; DestDir: "{app}\mcp"; Flags: ignoreversio
 Source: "..\packaging\mcp-config-example.json"; DestDir: "{app}\mcp"; Flags: ignoreversion
 
 [Icons]
-Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
+Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "OpenSeesStudio.App.1"
 Name: "{group}\OpenSees Studio Help"; Filename: "{app}\OpenSeesStudio_Help.html"
 Name: "{group}\License"; Filename: "{app}\LICENSE.txt"
 Name: "{group}\Research-use disclaimer"; Filename: "{app}\DISCLAIMER.md"
 Name: "{group}\Third-party notices"; Filename: "{app}\THIRD_PARTY_NOTICES.md"
-Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
+Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; AppUserModelID: "OpenSeesStudio.App.1"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "Launch {#MyAppName}"; Flags: nowait postinstall skipifsilent

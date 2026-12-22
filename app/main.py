@@ -107,6 +107,75 @@ def _selftest(report_path: str) -> int:
     return code
 
 
+def _apply_windows_taskbar_icon(win, ico_path: str | None) -> None:
+    """Apply native Win32 BIG/SMALL and window-class icons so the Windows
+    taskbar never falls back to the generic IDI_APPLICATION icon."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        hwnd = int(win.winId())
+        if not hwnd:
+            return
+        user32 = ctypes.windll.user32
+        shell32 = ctypes.windll.shell32
+
+        IMAGE_ICON = 1
+        LR_LOADFROMFILE = 0x0010
+        SM_CXICON, SM_CYICON = 11, 12
+        SM_CXSMICON, SM_CYSMICON = 49, 50
+        WM_SETICON = 0x0080
+        ICON_SMALL, ICON_BIG = 0, 1
+        GCLP_HICON, GCLP_HICONSM = -14, -34
+
+        user32.LoadImageW.argtypes = [
+            wintypes.HINSTANCE, wintypes.LPCWSTR, wintypes.UINT,
+            ctypes.c_int, ctypes.c_int, wintypes.UINT,
+        ]
+        user32.LoadImageW.restype = wintypes.HANDLE
+        user32.SendMessageW.argtypes = [
+            wintypes.HWND, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM,
+        ]
+        user32.SendMessageW.restype = ctypes.c_ssize_t
+        set_class_long = getattr(user32, "SetClassLongPtrW", user32.SetClassLongW)
+        set_class_long.argtypes = [wintypes.HWND, ctypes.c_int, ctypes.c_void_p]
+        set_class_long.restype = ctypes.c_void_p
+
+        h_big = None
+        h_sm = None
+        if ico_path and os.path.isfile(ico_path):
+            cx_big = user32.GetSystemMetrics(SM_CXICON) or 32
+            cy_big = user32.GetSystemMetrics(SM_CYICON) or 32
+            cx_sm = user32.GetSystemMetrics(SM_CXSMICON) or 16
+            cy_sm = user32.GetSystemMetrics(SM_CYSMICON) or 16
+            h_big = user32.LoadImageW(None, ico_path, IMAGE_ICON, cx_big, cy_big, LR_LOADFROMFILE)
+            h_sm = user32.LoadImageW(None, ico_path, IMAGE_ICON, cx_sm, cy_sm, LR_LOADFROMFILE)
+
+        if not h_big and getattr(sys, "frozen", False):
+            big_out = wintypes.HICON()
+            sm_out = wintypes.HICON()
+            shell32.ExtractIconExW.argtypes = [
+                wintypes.LPCWSTR, ctypes.c_int,
+                ctypes.POINTER(wintypes.HICON), ctypes.POINTER(wintypes.HICON),
+                wintypes.UINT,
+            ]
+            shell32.ExtractIconExW.restype = wintypes.UINT
+            if shell32.ExtractIconExW(sys.executable, 0, ctypes.byref(big_out),
+                                      ctypes.byref(sm_out), 1) > 0:
+                h_big = big_out.value or None
+                h_sm = sm_out.value or h_sm
+
+        if h_big:
+            user32.SendMessageW(hwnd, WM_SETICON, ICON_BIG, int(h_big))
+            set_class_long(hwnd, GCLP_HICON, ctypes.c_void_p(int(h_big)))
+        if h_sm:
+            user32.SendMessageW(hwnd, WM_SETICON, ICON_SMALL, int(h_sm))
+            set_class_long(hwnd, GCLP_HICONSM, ctypes.c_void_p(int(h_sm)))
+        win._win32_hicons = (h_big, h_sm)
+    except Exception:
+        pass
+
+
 def main(argv=None) -> int:
     argv = list(sys.argv if argv is None else argv)
 
@@ -140,10 +209,14 @@ def main(argv=None) -> int:
     app.setApplicationName("OpenSees Studio")
     app.setOrganizationName("OpenSees Studio")
     theme.apply_theme(app)
-    app.setWindowIcon(icons.app_icon())
+    app_ic = icons.app_icon()
+    app.setWindowIcon(app_ic)
 
     win = MainWindow()
+    win.setWindowIcon(app_ic)
     win.show()
+    if sys.platform == "win32":
+        _apply_windows_taskbar_icon(win, icons.app_icon_path())
 
     if "--bridge" in argv:
         from .bridge import GuiBridge

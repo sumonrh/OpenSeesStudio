@@ -137,7 +137,8 @@ class Camera:
     def world_per_pixel(self, h: int) -> float:
         return 2.0 * math.tan(self.fov / 2.0) * self.distance / max(h, 1)
 
-    def fit(self, points: Sequence[Vec3], aspect: float = 1.0) -> None:
+    def fit(self, points: Sequence[Vec3], aspect: float = 1.0,
+            min_radius: float = 1.0) -> None:
         if not points:
             self.target = [0.0, 0.0, 0.0]
             self.distance = 8000.0
@@ -146,7 +147,8 @@ class Camera:
         ys = [p[1] for p in points]
         zs = [p[2] for p in points]
         c = [(min(xs) + max(xs)) / 2, (min(ys) + max(ys)) / 2, (min(zs) + max(zs)) / 2]
-        radius = max(0.5 * math.dist((min(xs), min(ys), min(zs)), (max(xs), max(ys), max(zs))), 1.0)
+        radius = max(0.5 * math.dist((min(xs), min(ys), min(zs)), (max(xs), max(ys), max(zs))),
+                     max(float(min_radius), 1.0))
         self.target = c
         f = math.tan(self.fov / 2.0)
         dist_v = radius / f
@@ -669,11 +671,33 @@ class Viewport(QWidget):
             e = self.project.elements.get(t)
             if e:
                 pts += [display[i] for i in e.nodes if i in display]
-        if pts:
-            aspect = max(self.width(), 200) / max(self.height(), 150)
-            self.camera.fit(pts, aspect)
-            self.cameraChanged.emit()
-            self.update()
+        if not pts:
+            return
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        zs = [p[2] for p in pts]
+        sel_radius = 0.5 * math.dist((min(xs), min(ys), min(zs)),
+                                     (max(xs), max(ys), max(zs)))
+        min_radius = 1.0
+        if sel_radius < 1e-6:
+            all_pts = list(display.values())
+            if len(all_pts) >= 2:
+                axs = [p[0] for p in all_pts]
+                ays = [p[1] for p in all_pts]
+                azs = [p[2] for p in all_pts]
+                model_radius = 0.5 * math.dist(
+                    (min(axs), min(ays), min(azs)),
+                    (max(axs), max(ays), max(azs)),
+                )
+                if model_radius > 1e-6:
+                    min_radius = max(0.35 * model_radius, 1.0)
+            if min_radius <= 1.0:
+                f = math.tan(self.camera.fov / 2.0)
+                min_radius = max(self.camera.distance * f / 1.35, 1.0)
+        aspect = max(self.width(), 200) / max(self.height(), 150)
+        self.camera.fit(pts, aspect, min_radius=min_radius)
+        self.cameraChanged.emit()
+        self.update()
 
     def set_view(self, name: str) -> None:
         presets = {

@@ -1107,13 +1107,14 @@ def _draw(p: QPainter, name: str, accent: str) -> None:
         p.drawRect(QRectF(5, 5, 14, 14))
 
 
-def app_icon(size: int = 256) -> QIcon:
-    """Application icon: a portal frame on a blue gradient tile."""
+def _render_app_icon_pixmap(size: int) -> QPixmap:
+    """Render the portal-frame application icon at a specific pixel size."""
     pm = QPixmap(size, size)
     pm.fill(Qt.transparent)
     p = QPainter(pm)
     p.setRenderHint(QPainter.Antialiasing, True)
-    rect = QRectF(2, 2, size - 4, size - 4)
+    margin = max(1.0, size * 0.01)
+    rect = QRectF(margin, margin, size - 2 * margin, size - 2 * margin)
     grad = __import__("PySide6.QtGui", fromlist=["QLinearGradient"]).QLinearGradient(
         0, 0, size, size)
     grad.setColorAt(0.0, QColor("#1c4f7c"))
@@ -1122,7 +1123,8 @@ def app_icon(size: int = 256) -> QIcon:
     p.setPen(QPen(QColor("#0b3f68"), max(1.0, size * 0.012)))
     p.drawRoundedRect(rect, size * 0.20, size * 0.20)
 
-    p.setPen(QPen(QColor("#ffffff"), size * 0.045, Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
+    p.setPen(QPen(QColor("#ffffff"), max(1.5, size * 0.045),
+                  Qt.SolidLine, Qt.RoundCap, Qt.RoundJoin))
     left = size * 0.26
     right = size * 0.74
     base = size * 0.76
@@ -1131,12 +1133,44 @@ def app_icon(size: int = 256) -> QIcon:
     p.drawLine(QPointF(right, base), QPointF(right, top))
     p.drawLine(QPointF(left, top), QPointF(right, top))
     p.drawLine(QPointF(left, size * 0.56), QPointF(right, size * 0.56))
-    p.setPen(QPen(QColor("#8fd0f5"), size * 0.035, Qt.DashLine))
+    p.setPen(QPen(QColor("#8fd0f5"), max(1.0, size * 0.035), Qt.DashLine))
     p.drawLine(QPointF(left, base), QPointF(right, top))
     p.setBrush(QBrush(QColor("#ffb27a")))
     p.setPen(Qt.NoPen)
+    r = max(1.0, size * 0.032)
     for x, y in ((left, top), (right, top), (left, size * 0.56),
                  (right, size * 0.56), (left, base), (right, base)):
-        p.drawEllipse(QPointF(x, y), size * 0.032, size * 0.032)
+        p.drawEllipse(QPointF(x, y), r, r)
     p.end()
-    return QIcon(pm)
+    return pm
+
+
+def app_icon_path() -> str | None:
+    """Locate bundled ``assets/opensees_studio.ico`` in source or frozen builds."""
+    import os
+    import sys
+    candidates = []
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        candidates.append(os.path.join(meipass, "assets", "opensees_studio.ico"))
+    if getattr(sys, "frozen", False):
+        exe_dir = os.path.dirname(sys.executable)
+        candidates.append(os.path.join(exe_dir, "_internal", "assets", "opensees_studio.ico"))
+        candidates.append(os.path.join(exe_dir, "assets", "opensees_studio.ico"))
+    repo_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    candidates.append(os.path.join(repo_root, "assets", "opensees_studio.ico"))
+    for path in candidates:
+        if os.path.isfile(path):
+            return path
+    return None
+
+
+def app_icon(size: int = 256) -> QIcon:
+    """Application icon: a multi-size portal frame on a blue gradient tile."""
+    ic = QIcon()
+    sizes = [16, 24, 32, 48, 64, 128, 256]
+    if size not in sizes:
+        sizes.append(size)
+    for s in sorted(set(sizes)):
+        ic.addPixmap(_render_app_icon_pixmap(s))
+    return ic

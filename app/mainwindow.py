@@ -2646,7 +2646,6 @@ class MainWindow(QMainWindow):
                            for tag in group})
             if tags:
                 self.viewport.select_nodes(tags)
-                self.viewport.fit_selection()
                 self._status(f"Selected {len(tags)} supported node(s)")
             return
         key, tag = data_items[0]
@@ -2704,7 +2703,6 @@ class MainWindow(QMainWindow):
             self._status("No elements use the selected items")
             return
         self.viewport.select_elements(sorted(tags))
-        self.viewport.fit_selection()
         self._status(f"Selected {len(tags)} element(s) using "
                      + ", ".join(labels))
 
@@ -2741,7 +2739,6 @@ class MainWindow(QMainWindow):
             self._status(f"No elements use {label}")
             return
         self.viewport.select_elements(tags)
-        self.viewport.fit_selection()
         self._status(f"Selected {len(tags)} element(s) using {label}")
 
     def _select_hinge_elements(self, tag) -> None:
